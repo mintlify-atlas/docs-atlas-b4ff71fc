@@ -1,0 +1,237 @@
+---
+title: "Using the Hydra Compose API for Config Composition"
+description: "Learn how to use hydra.compose and initialize outside @hydra.main for unit tests, Jupyter notebooks, scripts, and multi-config composition."
+---
+
+The Hydra Compose API lets you build and compose configurations anywhere in your codebase — not just inside a function decorated with `@hydra.main`. This is essential for unit testing, Jupyter notebook experimentation, ad hoc scripting, and advanced patterns like composing multiple independent configuration objects in the same process. Before calling `compose()`, you must initialize Hydra using one of three initialization methods; each provides a different way to locate your config files.
+
+<Warning>
+  Prefer `@hydra.main()` whenever it can be used. Using the Compose API instead
+  of `@hydra.main` forfeits features like tab completion, multirun, working
+  directory management, and logging management.
+</Warning>
+
+## When to use the Compose API
+
+<CardGroup cols={2}>
+  <Card title="Unit tests" icon="flask">
+    Compose configs inside `pytest` or `unittest` test functions without
+    requiring a real CLI entry point.
+  </Card>
+  <Card title="Jupyter notebooks" icon="book-open">
+    Initialize Hydra once per notebook session and compose configs
+    interactively in notebook cells.
+  </Card>
+  <Card title="Scripts without CLI" icon="terminal">
+    Parts of your application that construct configs programmatically and have
+    no access to `sys.argv`.
+  </Card>
+  <Card title="Multi-config composition" icon="layer-group">
+    Compose several independent config objects in a single process, for example
+    when distributing jobs with Ray.
+  </Card>
+</CardGroup>
+
+## Initialization methods
+
+There are three initialization functions. All three support a `version_base` parameter that controls compatibility behavior, and all three can be used either as a **context manager** (scoped, reusable) or as a **regular function call** (global, one-time).
+
+<Tabs>
+  <Tab title="initialize()">
+    Initializes Hydra with a config path **relative to the calling file**. Hydra
+    detects the caller type automatically (Python script, module, unit test, or
+    Jupyter notebook).
+
+    ```python
+    def initialize(
+        version_base: Optional[str],
+        config_path: Optional[str] = None,
+        job_name: Optional[str] = "app",
+        caller_stack_depth: int = 1,
+    ) -> None:
+        """
+        Initializes Hydra and add the config_path to the config search path.
+        config_path is relative to the parent of the caller.
+
+        :param version_base: compatibility level to use.
+        :param config_path: path relative to the parent of the caller
+        :param job_name: the value for hydra.job.name
+        :param caller_stack_depth: stack depth of the caller, defaults to 1.
+        """
+    ```
+
+    Use this method when your config directory lives next to your Python source
+    files and you want Hydra to resolve the path automatically.
+  </Tab>
+  <Tab title="initialize_config_module()">
+    Initializes Hydra using an **absolute Python module path** to a package
+    that contains configs. The module must be importable (an `__init__.py` must
+    exist at the top level of the package).
+
+    ```python
+    def initialize_config_module(
+        config_module: str,
+        version_base: Optional[str],
+        job_name: str = "app",
+    ) -> None:
+        """
+        Initializes Hydra and add the config_module to the config search path.
+        The config module must be importable.
+
+        :param config_module: absolute module name, e.g. "foo.bar.conf"
+        :param version_base: compatibility level to use.
+        :param job_name: the value for hydra.job.name (default is 'app')
+        """
+    ```
+
+    Use this when configs are distributed as part of a Python package and
+    should be resolved through the import system rather than the file system.
+  </Tab>
+  <Tab title="initialize_config_dir()">
+    Initializes Hydra using an **absolute file system path** to a config
+    directory. The path must be absolute; relative paths will raise an error.
+
+    ```python
+    def initialize_config_dir(
+        config_dir: str,
+        version_base: Optional[str],
+        job_name: str = "app",
+    ) -> None:
+        """
+        Initializes Hydra and add an absolute config dir to the config search path.
+
+        :param config_dir: absolute file system path
+        :param version_base: compatibility level to use.
+        :param job_name: the value for hydra.job.name (default is 'app')
+        """
+    ```
+
+    Use this when configs are at a known absolute path on disk, for example
+    when reading configs from a shared network mount or a directory constructed
+    at runtime.
+  </Tab>
+</Tabs>
+
+## The compose() function
+
+After initialization, call `compose()` to build a `DictConfig` object. Pass
+`overrides` to apply command-line-style overrides programmatically.
+
+```python
+def compose(
+    config_name: Optional[str] = None,
+    overrides: List[str] = [],
+    return_hydra_config: bool = False,
+) -> DictConfig:
+    """
+    :param config_name: the name of the config
+           (usually the file name without the .yaml extension)
+    :param overrides: list of overrides for config file
+    :param return_hydra_config: True to return the hydra config node in the result
+    :return: the composed config
+    """
+```
+
+## Usage examples
+
+<Steps>
+  <Step title="Context manager (recommended)">
+    Use `initialize()` as a context manager to scope Hydra initialization.
+    This is safe to call multiple times in the same process (for example,
+    across multiple test functions).
+
+    ```python
+    from hydra import compose, initialize
+    from omegaconf import OmegaConf
+
+    with initialize(version_base=None, config_path="conf", job_name="test_app"):
+        cfg = compose(config_name="config", overrides=["db=mysql", "db.user=me"])
+        print(OmegaConf.to_yaml(cfg))
+    ```
+  </Step>
+  <Step title="Global initialization">
+    Call `initialize()` once without a `with` block to set up Hydra globally
+    for the lifetime of the process.
+
+    ```python
+    from hydra import compose, initialize
+    from omegaconf import OmegaConf
+
+    initialize(version_base=None, config_path="conf", job_name="test_app")
+    cfg = compose(config_name="config", overrides=["db=mysql", "db.user=me"])
+    print(OmegaConf.to_yaml(cfg))
+    ```
+
+    <Warning>
+      Global initialization can only be called once per process. If you need to
+      initialize Hydra multiple times (e.g., in separate test functions), use
+      the context manager form instead.
+    </Warning>
+  </Step>
+  <Step title="Using initialize_config_module()">
+    When configs are shipped as part of an installable Python package:
+
+    ```python
+    from hydra import compose, initialize_config_module
+
+    with initialize_config_module(version_base=None, config_module="my_package.conf"):
+        cfg = compose(config_name="config")
+    ```
+  </Step>
+  <Step title="Using initialize_config_dir()">
+    When configs live at an absolute path on disk:
+
+    ```python
+    import os
+    from hydra import compose, initialize_config_dir
+
+    config_dir = os.path.abspath("conf")
+    with initialize_config_dir(version_base=None, config_dir=config_dir):
+        cfg = compose(config_name="config", overrides=["db=postgresql"])
+    ```
+  </Step>
+</Steps>
+
+## Unit testing
+
+The context manager form is especially useful in `pytest` because each test
+function gets its own isolated Hydra state:
+
+```python
+from hydra import initialize, compose
+
+def test_with_initialize() -> None:
+    with initialize(version_base=None, config_path="../hydra_app/conf"):
+        cfg = compose(config_name="config", overrides=["app.user=test_user"])
+        assert cfg == {
+            "app": {"user": "test_user", "num1": 10, "num2": 20},
+            "db": {"host": "localhost", "port": 3306},
+        }
+```
+
+<Note>
+  The `config_path` passed to `initialize()` is relative to the file containing
+  the test, not the current working directory. Make sure your config package
+  contains an `__init__.py` so Python can treat it as a module.
+</Note>
+
+## Jupyter notebooks
+
+In a notebook, call `initialize()` once (typically in its own cell) and then
+call `compose()` in subsequent cells as needed:
+
+```python
+# Cell 1 — run once per kernel session
+from hydra import initialize, compose
+initialize(version_base=None, config_path="conf")
+
+# Cell 2 — compose as many times as needed
+cfg = compose(config_name="config", overrides=["db=mysql"])
+```
+
+<Tip>
+  If you restart the kernel and re-run the initialization cell, Hydra will
+  re-initialize cleanly. Avoid calling `initialize()` in a cell you intend to
+  run multiple times in the same session; use the context manager form to avoid
+  errors on repeated runs.
+</Tip>

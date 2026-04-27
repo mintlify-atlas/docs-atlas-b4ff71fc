@@ -1,0 +1,371 @@
+---
+title: "Developing and packaging custom Hydra plugins"
+description: "Build a custom Hydra plugin: implement the Launcher, Sweeper, or SearchPathPlugin interface, register it for auto-discovery, and package it for PyPI."
+---
+
+Hydra's plugin system is fully open: the same interfaces used by first-party plugins are available to you. You can build a Launcher that submits jobs to a proprietary scheduler, a Sweeper that runs your own optimization algorithm, or a SearchPathPlugin that injects environment-specific defaults. This page walks through the core mechanics of plugin registration, the interface each plugin type must implement, and how to package your plugin for distribution.
+
+## Plugin registration
+
+There are two ways to register a plugin with Hydra.
+
+### Automatic discovery
+
+Hydra scans for plugins during startup by importing submodules of the `hydra_plugins` namespace package. Any class that extends a Hydra plugin interface and is defined in a module under `hydra_plugins` will be discovered automatically.
+
+Rules to follow for automatic discovery:
+
+- Your plugin must live under the top-level `hydra_plugins` namespace package.
+- Do **not** place an `__init__.py` in `hydra_plugins` itself — this breaks namespace packaging and will prevent other installed plugins from being found.
+- Prefix files that contain heavy imports with `_` (but not `__`). Hydra skips files that start with `_`, so `_my_backend.py` is not scanned during plugin discovery, while `my_plugin.py` is. This keeps startup time fast for all Hydra applications.
+
+```text
+my-plugin/
+├── setup.py
+├── hydra_plugins/           # no __init__.py here
+│   └── my_launcher_plugin/
+│       ├── __init__.py
+│       ├── my_launcher.py   # scanned by Hydra
+│       └── _core.py         # NOT scanned; import here is safe
+└── example/
+    └── my_app.py
+```
+
+### Manual registration
+
+Register a plugin programmatically by calling `Plugins.instance().register()`. Users of your plugin call this function before invoking `@hydra.main`:
+
+```python
+from hydra.core.plugins import Plugins
+from hydra.plugins.launcher import Launcher
+
+class MyLauncher(Launcher):
+    ...
+
+def register_my_plugin() -> None:
+    """Call this before invoking @hydra.main."""
+    Plugins.instance().register(MyLauncher)
+```
+
+Manual registration is useful when embedding a plugin inside an existing library that is not structured as a `hydra_plugins` namespace package.
+
+---
+
+## Implementing a Launcher plugin
+
+A Launcher receives batches of job overrides from the Sweeper and executes them. It must implement two methods: `setup` (called once before the sweep) and `launch` (called with each batch).
+
+<Steps>
+  <Step title="Define a config dataclass">
+    Use a `@dataclass` annotated with `_target_` pointing to your launcher class. Register it with Hydra's `ConfigStore` so it appears under `hydra/launcher`.
+
+    ```python
+    from dataclasses import dataclass
+    from hydra.core.config_store import ConfigStore
+
+    @dataclass
+    class MyLauncherConfig:
+        _target_: str = "hydra_plugins.my_launcher_plugin.my_launcher.MyLauncher"
+        num_workers: int = 4
+        queue_name: str = "default"
+
+    ConfigStore.instance().store(
+        group="hydra/launcher",
+        name="my_launcher",
+        node=MyLauncherConfig,
+    )
+    ```
+  </Step>
+  <Step title="Implement the Launcher class">
+    Extend `hydra.plugins.launcher.Launcher` and implement `setup` and `launch`.
+
+    ```python
+    import logging
+    from pathlib import Path
+    from typing import Optional, Sequence
+
+    from hydra.core.singleton import Singleton
+    from hydra.core.utils import JobReturn, configure_log, filter_overrides, run_job, setup_globals
+    from hydra.plugins.launcher import Launcher
+    from hydra.types import HydraContext, TaskFunction
+    from omegaconf import DictConfig, open_dict
+
+    log = logging.getLogger(__name__)
+
+
+    class MyLauncher(Launcher):
+        def __init__(self, num_workers: int, queue_name: str) -> None:
+            self.num_workers = num_workers
+            self.queue_name = queue_name
+            self.config: Optional[DictConfig] = None
+            self.task_function: Optional[TaskFunction] = None
+            self.hydra_context: Optional[HydraContext] = None
+
+        def setup(
+            self,
+            *,
+            hydra_context: HydraContext,
+            task_function: TaskFunction,
+            config: DictConfig,
+        ) -> None:
+            self.config = config
+            self.hydra_context = hydra_context
+            self.task_function = task_function
+
+        def launch(
+            self, job_overrides: Sequence[Sequence[str]], initial_job_idx: int
+        ) -> Sequence[JobReturn]:
+            setup_globals()
+            assert self.config is not None
+            assert self.hydra_context is not None
+            assert self.task_function is not None
+
+            configure_log(self.config.hydra.hydra_logging, self.config.hydra.verbose)
+            sweep_dir = Path(str(self.config.hydra.sweep.dir))
+            sweep_dir.mkdir(parents=True, exist_ok=True)
+            log.info(f"MyLauncher is launching {len(job_overrides)} jobs")
+
+            runs = []
+            for idx, overrides in enumerate(job_overrides):
+                idx = initial_job_idx + idx
+                lst = " ".join(filter_overrides(overrides))
+                log.info(f"\t#{idx} : {lst}")
+
+                sweep_config = self.hydra_context.config_loader.load_sweep_config(
+                    self.config, list(overrides)
+                )
+                with open_dict(sweep_config):
+                    sweep_config.hydra.job.id = f"job_id_for_{idx}"
+                    sweep_config.hydra.job.num = idx
+
+                # Serialize Singleton state for child processes
+                state = Singleton.get_state()
+                Singleton.set_state(state)
+
+                ret = run_job(
+                    hydra_context=self.hydra_context,
+                    task_function=self.task_function,
+                    config=sweep_config,
+                    job_dir_key="hydra.sweep.dir",
+                    job_subdir_key="hydra.sweep.subdir",
+                )
+                runs.append(ret)
+                configure_log(self.config.hydra.hydra_logging, self.config.hydra.verbose)
+            return runs
+    ```
+  </Step>
+  <Step title="Verify discovery">
+    Install the plugin in development mode and confirm Hydra discovers it:
+
+    ```bash
+    pip install -e .
+    python example/my_app.py --info plugins
+    ```
+
+    ```text
+    Installed Hydra Plugins
+    ***********************
+            Launcher:
+            ---------
+                    MyLauncher
+    ```
+  </Step>
+</Steps>
+
+---
+
+## Implementing a Sweeper plugin
+
+A Sweeper converts override arguments into batches of jobs. It receives the Launcher instance from Hydra and calls `launcher.launch()` with batches of override lists. The `sweep` method must respect `is_sweep_override()` — only overrides that return `True` from this method should be expanded.
+
+```python
+from dataclasses import dataclass
+import itertools
+import logging
+from pathlib import Path
+from typing import Any, Iterable, List, Optional, Sequence
+
+from hydra.core.config_store import ConfigStore
+from hydra.core.override_parser.overrides_parser import OverridesParser
+from hydra.core.plugins import Plugins
+from hydra.plugins.launcher import Launcher
+from hydra.plugins.sweeper import Sweeper
+from hydra.types import HydraContext, TaskFunction
+from omegaconf import DictConfig, OmegaConf
+
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class MySweepConfig:
+    _target_: str = "hydra_plugins.my_sweeper_plugin.my_sweeper.MySweeper"
+    max_batch_size: Optional[int] = None
+
+
+ConfigStore.instance().store(
+    group="hydra/sweeper", name="my_sweeper", node=MySweepConfig
+)
+
+
+class MySweeper(Sweeper):
+    def __init__(self, max_batch_size: Optional[int]) -> None:
+        self.max_batch_size = max_batch_size
+        self.config: Optional[DictConfig] = None
+        self.launcher: Optional[Launcher] = None
+        self.hydra_context: Optional[HydraContext] = None
+
+    def setup(
+        self,
+        *,
+        hydra_context: HydraContext,
+        task_function: TaskFunction,
+        config: DictConfig,
+    ) -> None:
+        self.config = config
+        self.hydra_context = hydra_context
+        self.launcher = Plugins.instance().instantiate_launcher(
+            hydra_context=hydra_context,
+            task_function=task_function,
+            config=config,
+        )
+
+    def sweep(self, arguments: List[str]) -> Any:
+        assert self.config is not None
+        assert self.launcher is not None
+
+        sweep_dir = Path(self.config.hydra.sweep.dir)
+        sweep_dir.mkdir(parents=True, exist_ok=True)
+        OmegaConf.save(self.config, sweep_dir / "multirun.yaml")
+
+        parser = OverridesParser.create()
+        parsed = parser.parse_overrides(arguments)
+
+        lists = []
+        for override in parsed:
+            if override.is_sweep_override():
+                key = override.get_key_element()
+                sweep = [f"{key}={v}" for v in override.sweep_string_iterator()]
+                lists.append(sweep)
+            else:
+                key = override.get_key_element()
+                value = override.get_value_element_as_str()
+                lists.append([f"{key}={value}"])
+
+        batches = list(itertools.product(*lists))
+
+        def chunks(lst, n):
+            if n is None or n == -1:
+                n = len(lst)
+            for i in range(0, len(lst), n):
+                yield lst[i : i + n]
+
+        returns = []
+        initial_job_idx = 0
+        for batch in chunks(batches, self.max_batch_size):
+            self.validate_batch_is_legal(batch)
+            results = self.launcher.launch(batch, initial_job_idx=initial_job_idx)
+            initial_job_idx += len(batch)
+            returns.append(results)
+        return returns
+```
+
+---
+
+## Implementing a SearchPathPlugin
+
+SearchPathPlugins run automatically on every Hydra startup — no override is needed to activate them. Override `manipulate_search_path` to append or prepend config package paths:
+
+```python
+from hydra.core.config_search_path import ConfigSearchPath
+from hydra.plugins.search_path_plugin import SearchPathPlugin
+
+
+class MySearchPathPlugin(SearchPathPlugin):
+    def manipulate_search_path(self, search_path: ConfigSearchPath) -> None:
+        # Append a package to the search path
+        search_path.append(
+            provider="my-plugin",
+            path="pkg://hydra_plugins.my_launcher_plugin.conf",
+        )
+```
+
+<Tip>
+Most Launcher and Sweeper plugins also implement `SearchPathPlugin` to inject their config group (e.g., `hydra/launcher/my_launcher.yaml`) at startup. Without this, users would need to add the package path manually.
+</Tip>
+
+---
+
+## Packaging the plugin
+
+Your plugin is a standard Python package that uses `find_namespace_packages` to include the `hydra_plugins` namespace:
+
+```python
+# setup.py
+from setuptools import find_namespace_packages, setup
+
+setup(
+    name="hydra-my-launcher",
+    version="1.0.0",
+    author="Your Name",
+    author_email="you@example.com",
+    description="Custom Hydra Launcher plugin",
+    url="https://github.com/you/hydra-my-launcher",
+    packages=find_namespace_packages(include=["hydra_plugins.*"]),
+    classifiers=[
+        "License :: OSI Approved :: MIT License",
+        "Programming Language :: Python :: 3.9",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Operating System :: OS Independent",
+    ],
+    python_requires=">=3.9",
+    install_requires=[
+        "hydra-core>=1.1.0",
+        # add your plugin's dependencies here
+    ],
+    include_package_data=True,
+)
+```
+
+If your plugin includes YAML configuration files, ensure they are included in the package by adding them to `MANIFEST.in`:
+
+```text
+recursive-include hydra_plugins *.yaml *.yml
+```
+
+### Getting started from an example
+
+The fastest way to build a plugin is to copy one of the official example plugins from the Hydra repository and adapt it:
+
+- `examples/plugins/example_launcher_plugin` — Launcher skeleton
+- `examples/plugins/example_sweeper_plugin` — Sweeper skeleton
+- `examples/plugins/example_searchpath_plugin` — SearchPathPlugin skeleton
+- `examples/plugins/example_configsource_plugin` — ConfigSource skeleton
+- `examples/plugins/example_registered_plugin` — Manual registration example
+
+<Steps>
+  <Step title="Copy the example">
+    Copy the relevant example plugin subtree into a new standalone directory.
+  </Step>
+  <Step title="Rename the module">
+    Edit `setup.py` and rename `hydra_plugins.example_xyz_plugin` to your plugin's module name (e.g., `hydra_plugins.my_launcher_plugin`).
+  </Step>
+  <Step title="Install in development mode">
+    ```bash
+    pip install -e .
+    ```
+  </Step>
+  <Step title="Verify discovery">
+    ```bash
+    python example/my_app.py --info plugins
+    ```
+    Confirm your plugin class appears in the output.
+  </Step>
+  <Step title="Run the example app">
+    Run the bundled example to verify the plugin executes correctly, then replace the example logic with your own implementation.
+  </Step>
+</Steps>
+
+<Info>
+If you publish a Hydra plugin, consider joining the [Hydra plugin developer announcement channel](https://hydra-framework.zulipchat.com/#narrow/stream/233935-Hydra-plugin.20dev.20announcements) to receive notices about interface changes and breaking releases.
+</Info>

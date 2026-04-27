@@ -1,0 +1,363 @@
+---
+title: "Common Hydra Config Composition Patterns and Techniques"
+description: "Practical Hydra patterns: extending configs, configuring experiments, specializing by runtime values, protecting config nodes, and multi-select groups."
+---
+
+Hydra's composable config system enables a set of recurring patterns that solve common configuration management problems. These patterns cover extending base configs without duplication, maintaining named experiment snapshots, applying conditional overrides based on other config choices, protecting config nodes from accidental modification, and selecting multiple configs from the same group simultaneously. Each pattern is self-contained and can be combined with the others.
+
+## Extending configs
+
+A common need is to define a base config with shared defaults and then create
+specialized variants that inherit from it. Use the defaults list to include the
+base config and then override only what differs.
+
+### Extending within the same config group
+
+```yaml title="config.yaml"
+defaults:
+  - db: mysql
+```
+
+```yaml title="db/base_mysql.yaml"
+host: localhost
+port: 3306
+user: ???
+password: ???
+```
+
+```yaml title="db/mysql.yaml"
+defaults:
+  - base_mysql
+
+user: omry
+password: secret
+port: 3307
+encoding: utf8
+```
+
+When Hydra composes `db/mysql.yaml`, it first loads `base_mysql` and then
+applies the values in `mysql.yaml` on top:
+
+```bash
+$ python my_app.py
+# db:
+#   host: localhost   # from db/base_mysql
+#   port: 3307        # overridden by db/mysql.yaml
+#   user: omry        # populated by db/mysql.yaml
+#   password: secret  # populated by db/mysql.yaml
+#   encoding: utf8    # added by db/mysql.yaml
+```
+
+### Extending from a different config group
+
+To extend a config that lives in a different group, use an absolute path (prefixed with `/`) and set the package to `_here_`:
+
+```yaml title="db/mysql.yaml"
+defaults:
+  - /db_schema/base_mysql@_here_
+```
+
+This is otherwise identical to same-group extension.
+
+<Note>
+  This pattern assumes familiarity with the defaults list. Any values defined
+  in the child config file take precedence over the values from the base config.
+</Note>
+
+## Configuring experiments
+
+When you need to maintain multiple named experiment configurations that each
+represent a different combination of settings, use a dedicated `experiment`
+config group. Each experiment config specifies only the deltas from the default
+configuration, keeping the files concise and easy to review.
+
+### Setup
+
+```text title="Config directory"
+├── config.yaml
+├── db
+│   ├── mysql.yaml
+│   └── sqlite.yaml
+├── server
+│   ├── apache.yaml
+│   └── nginx.yaml
+└── experiment
+    ├── aplite.yaml
+    └── nglite.yaml
+```
+
+```yaml title="config.yaml"
+defaults:
+  - db: mysql
+  - server: apache
+```
+
+Each experiment config file uses `# @package _global_` to apply its overrides
+at the global level, and references other config groups with absolute paths:
+
+```yaml title="experiment/aplite.yaml"
+# @package _global_
+defaults:
+  - override /db: sqlite
+
+server:
+  port: 8080
+```
+
+```yaml title="experiment/nglite.yaml"
+# @package _global_
+defaults:
+  - override /db: sqlite
+  - override /server: nginx
+
+server:
+  port: 8080
+```
+
+### Running experiments
+
+Experiments are **additions** to the defaults list, so use `+` prefix:
+
+```bash
+$ python my_app.py +experiment=aplite
+# db:
+#   name: sqlite
+# server:
+#   name: apache
+#   port: 8080
+```
+
+### Sweeping over experiments
+
+You can sweep over all experiments with a single command:
+
+```bash
+# Run specific experiments
+python my_app.py --multirun '+experiment=aplite,nglite'
+
+# Run all experiments using glob syntax
+python my_app.py --multirun '+experiment=glob(*)'
+```
+
+<Tip>
+  Place experiment configs in a dedicated group (not next to `config.yaml`) and
+  use `# @package _global_` to avoid having to know where they'll be composed
+  from. This keeps config.yaml and the experiment files independent.
+</Tip>
+
+## Specializing configs based on other config choices
+
+Sometimes you want a config value to depend on the combination of two other
+config choices — for example, using a different model architecture when a
+specific dataset is selected. OmegaConf's variable interpolation in the
+defaults list makes this possible.
+
+### How it works
+
+Start with a base config that selects a dataset and a model:
+
+```yaml title="config.yaml"
+defaults:
+  - dataset: imagenet
+  - model: alexnet
+  - optional dataset_model: ${dataset}_${model}
+```
+
+The third entry uses variable interpolation: at runtime, `${dataset}` and
+`${model}` resolve to the chosen group values (e.g., `cifar10` and `alexnet`),
+producing a config name like `cifar10_alexnet`. If that file exists, it is
+loaded; if not, the `optional` keyword tells Hydra to skip it silently.
+
+Create a specialization file only for the combinations you care about:
+
+```yaml title="dataset_model/cifar10_alexnet.yaml"
+# @package _global_
+
+model:
+  num_layers: 5
+```
+
+### Behavior
+
+```bash
+$ python my_app.py
+# dataset:
+#   name: imagenet
+# model:
+#   num_layers: 7   # default, no specialization file matched
+#   type: alexnet
+
+$ python my_app.py dataset=cifar10
+# dataset:
+#   name: cifar10
+# model:
+#   num_layers: 5   # specialization applied
+#   type: alexnet
+```
+
+<Note>
+  The interpolation in the defaults list is non-standard OmegaConf interpolation
+  with some subtle differences and limitations. It only works in the defaults
+  list, not in arbitrary config values.
+</Note>
+
+## Write-protecting config nodes
+
+To prevent a config node from being accidentally modified — through code,
+command-line overrides, or config composition — define it as a frozen
+Structured Config dataclass.
+
+```python title="frozen.py"
+from dataclasses import dataclass
+from hydra.core.config_store import ConfigStore
+import hydra
+
+@dataclass(frozen=True)
+class SerialPort:
+    baud_rate: int = 19200
+    data_bits: int = 8
+    stop_bits: int = 1
+
+
+cs = ConfigStore.instance()
+cs.store(name="config", node=SerialPort)
+
+
+@hydra.main(version_base=None, config_name="config")
+def my_app(cfg: SerialPort) -> None:
+    print(cfg)
+
+
+if __name__ == "__main__":
+    my_app()
+```
+
+Attempting to override a frozen field raises an error:
+
+```bash
+$ python frozen.py data_bits=10
+Error merging override data_bits=10
+Cannot change read-only config container
+    full_key: data_bits
+    object_type=SerialPort
+```
+
+<Warning>
+  Frozen configs prevent **accidental** modifications but are not a security
+  boundary. A determined user can find ways around this restriction. Use it to
+  catch mistakes, not to enforce security policies.
+</Warning>
+
+The `frozen=True` annotation is recursive: all nested nodes inherit the
+read-only constraint.
+
+## Selecting multiple configs from a config group
+
+By default, a config group accepts a single selection. To compose several
+configs from the same group simultaneously — for example, to configure a server
+that hosts multiple websites — use a list as the group value in the defaults list.
+
+### Setup
+
+```text title="Config directory"
+├── config.yaml
+└── server
+    ├── apache.yaml
+    └── site
+        ├── amazon.yaml
+        ├── fb.yaml
+        └── google.yaml
+```
+
+In `server/apache.yaml`, specify multiple values for the `site` group using
+a nested list:
+
+```yaml title="server/apache.yaml"
+defaults:
+  - site:
+    - fb
+    - google
+
+host: localhost
+port: 443
+```
+
+Each site config adds its data under its own key to avoid collisions:
+
+```yaml title="server/site/fb.yaml"
+fb:
+  domain: facebook.com
+```
+
+```yaml title="server/site/google.yaml"
+google:
+  domain: google.com
+```
+
+### Output
+
+```bash
+$ python my_app.py
+# server:
+#   site:
+#     fb:
+#       domain: facebook.com
+#     google:
+#       domain: google.com
+#   host: localhost
+#   port: 443
+```
+
+### Overriding from the command line
+
+Pass a list to override the selected sites at runtime:
+
+```bash
+$ python my_app.py 'server/site=[google,amazon]'
+# server:
+#   site:
+#     google:
+#       domain: google.com
+#     amazon:
+#       domain: amazon.com
+```
+
+### Overriding the package
+
+Relocate the entire group's package by using the `@package` syntax in the
+`apache.yaml` defaults:
+
+```yaml title="server/apache.yaml"
+defaults:
+  - site@https:
+    - fb
+    - google
+```
+
+This places all site configs under `server.https` instead of `server.site`.
+When overriding from the command line, reference the package:
+
+```bash
+python my_app.py 'server/site@server.https=amazon'
+```
+
+<Note>
+  A nested list in the defaults list is equivalent to listing each item
+  separately. The following two forms are identical:
+
+  ```yaml
+  # Shorthand
+  defaults:
+    - site:
+      - fb
+      - google
+
+  # Equivalent explicit form
+  defaults:
+    - site/fb
+    - site/google
+  ```
+
+  Use the shorthand form when the list of selections may change; it is easier
+  to read when there are many items.
+</Note>

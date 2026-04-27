@@ -1,0 +1,96 @@
+---
+title: "What is Hydra? Features and version overview"
+description: "Hydra composes hierarchical configs from multiple YAML sources and lets you override any value from the command line. Learn key features and versions."
+---
+
+Hydra is an open-source Python framework from Facebook Research that fundamentally changes how you configure complex applications. Rather than hardcoding values or writing one-off argument parsers, Hydra lets you build a hierarchical configuration object by composing multiple YAML files together — then override any value at runtime from the command line. The framework's name reflects one of its most powerful capabilities: running multiple similar jobs in parallel, much like the many heads of the mythological Hydra.
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Hierarchical composition" icon="layer-group">
+    Build configurations from multiple YAML sources. Compose config groups to represent databases, models, environments, or any application dimension without duplicating values.
+  </Card>
+  <Card title="Command-line overrides" icon="terminal">
+    Override any config value directly from the command line without touching code. Use `key=value` syntax, `+key=value` to add new fields, or `~key` to remove defaults.
+  </Card>
+  <Card title="Dynamic tab completion" icon="keyboard">
+    Hydra generates shell tab completion for your application's config keys, groups, and values. Supports Bash, Zsh, and Fish out of the box.
+  </Card>
+  <Card title="Multirun sweeps" icon="arrows-rotate">
+    Run your application across many configuration combinations with a single `--multirun` flag. Sweep over config groups, numeric ranges, or glob patterns.
+  </Card>
+  <Card title="Structured output directories" icon="folder-open">
+    Each run automatically gets a timestamped output directory containing the resolved config, Hydra metadata, and application logs — making runs reproducible and auditable.
+  </Card>
+  <Card title="Plugin ecosystem" icon="puzzle-piece">
+    Extend Hydra with launchers (JobLib, Submitit, RQ) for parallel and cluster-based execution, or sweepers (Ax, Optuna, Nevergrad) for hyperparameter optimization.
+  </Card>
+</CardGroup>
+
+## Supported versions
+
+Hydra supports Linux, macOS, and Windows. The current stable release is **1.3**. The table below lists available versions and their supported Python ranges.
+
+| Version | Status | Python versions |
+|---------|--------|----------------|
+| **1.3** | Stable (current) | 3.6 – 3.11 |
+| 1.2 | Maintenance | 3.6 – 3.10 |
+| 1.1 | Maintenance | 3.6 – 3.9 |
+| 1.0 | End of life | 3.6 – 3.8 |
+| 0.11 | End of life | 2.7, 3.5 – 3.8 |
+
+<Note>
+  This documentation covers Hydra 1.3. If you are on an older version, some features and defaults may differ. The `version_base` parameter in `@hydra.main` controls backward-compatibility behavior — see the upgrade guides for details.
+</Note>
+
+## How Hydra works
+
+At its core, Hydra wraps your Python `main` function with the `@hydra.main` decorator. When your application starts, Hydra:
+
+1. Locates the config directory specified by `config_path`.
+2. Loads the primary config file specified by `config_name`.
+3. Resolves the Defaults List, composing any referenced config groups into a single `DictConfig` object.
+4. Applies any command-line overrides.
+5. Passes the final composed config to your function.
+
+The resulting config object is an instance of OmegaConf's `DictConfig`, which supports attribute-style access, value interpolation, and type validation.
+
+```python title="my_app.py"
+import hydra
+from omegaconf import DictConfig, OmegaConf
+
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+## Community and citation
+
+Questions and discussions happen on [GitHub Discussions](https://github.com/facebookresearch/hydra/discussions) and [Stack Overflow](https://stackoverflow.com/questions/tagged/fb-hydra) using the tag `#fb-hydra`.
+
+If you use Hydra in published research, please cite it:
+
+```text
+@Misc{Yadan2019Hydra,
+  author =       {Omry Yadan},
+  title =        {Hydra - A framework for elegantly configuring complex applications},
+  howpublished = {Github},
+  year =         {2019},
+  url =          {https://github.com/facebookresearch/hydra}
+}
+```
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install Hydra and run your first configured application in under five minutes.
+  </Card>
+  <Card title="Your first app tutorial" icon="graduation-cap" href="/tutorials/your-first-app">
+    Full step-by-step walkthrough from a simple CLI app to composable config groups.
+  </Card>
+</CardGroup>

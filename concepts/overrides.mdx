@@ -1,0 +1,289 @@
+---
+title: "Override Syntax: Modifying Hydra Configs at Runtime"
+description: "Master Hydra's override grammar to append, modify, and remove config values and defaults list entries from the command line or the Compose API."
+---
+
+Hydra's override system is a small domain-specific language (DSL) that lets you modify any part of your configuration at runtime — from the command line, from the Compose API, or from a parent defaults list. You can change individual config values, add new keys, remove existing ones, swap out entire config group options, and even perform multi-dimensional sweeps — all without editing a single file. This page covers the complete override grammar, common patterns, and important shell-quoting rules.
+
+## Where overrides apply
+
+Overrides work in two contexts:
+
+<CodeGroup>
+
+```bash title="Command line"
+$ python my_app.py db.user=root db.password=secret +db.timeout=30
+```
+
+```python title="Compose API"
+from hydra import compose, initialize
+
+with initialize(config_path="conf", version_base=None):
+    cfg = compose(config_name="config", overrides=["db.user=root", "+db.timeout=30"])
+```
+
+</CodeGroup>
+
+Hydra inspects each override string and routes it to the right place:
+- Overrides that match a config group name modify the **defaults list**.
+- All other overrides modify the **config object**.
+
+## Config object overrides
+
+### Modifying existing values
+
+Use `key=value` to override a value that already exists in the config. Using this syntax for a key that does not exist raises an error:
+
+```bash
+$ python my_app.py db.user=root db.password=1234
+```
+
+### Appending new keys
+
+Use `+key=value` to add a key that does not yet exist. Using `+` on an existing key also raises an error:
+
+```bash
+$ python my_app.py +db.timeout=30
+```
+
+### Upserting keys (append-or-override)
+
+Use `++key=value` to add the key if absent or override it if present:
+
+```bash
+$ python my_app.py ++db.timeout=30
+```
+
+### Removing keys
+
+Use `~key` or `~key=value` to delete a key. The optional `=value` form only removes the key if the current value matches:
+
+```bash
+$ python my_app.py ~db.timeout           # remove unconditionally
+$ python my_app.py ~db.timeout=30        # remove only if value is 30
+```
+
+## Defaults list overrides
+
+Overrides that match a config group name change which option is loaded, rather than modifying a value:
+
+```bash
+# Switch the db group from mysql (default) to postgresql
+$ python my_app.py db=postgresql
+
+# Add a new group that has no default
+$ python my_app.py +db=postgresql
+
+# Remove a group from the defaults list
+$ python my_app.py ~db
+$ python my_app.py ~db=mysql   # only if mysql is currently selected
+
+# Override a nested group using its full path
+$ python my_app.py server/db=sqlite
+```
+
+## Value types
+
+Hydra's parser recognises the following primitive types automatically:
+
+| Type | Examples |
+|---|---|
+| `int` | `10`, `-20`, `1_000_000` |
+| `float` | `3.14`, `-10e6`, `inf`, `-inf`, `nan` |
+| `bool` | `true`, `false` (case-insensitive) |
+| `null` | `null` (case-insensitive) |
+| `str` | `foo-bar_10`, `"hello world"`, `'hello world'` |
+| interpolation | `${foo.bar}`, `${oc.env:USER,me}` |
+
+## Lists and dictionaries
+
+### Lists
+
+```bash
+$ python my_app.py tags=[database,log,debug]
+$ python my_app.py nested=[a,[b,[c]]]
+```
+
+<Warning>
+Lists are **assigned**, not merged. Passing a list override replaces the entire list. To extend an existing list, use the `extend_list` function described below.
+</Warning>
+
+### Dictionaries
+
+```bash
+$ python my_app.py db={user:root,password:1234}
+```
+
+Dictionaries are **merged**, not replaced. Given an existing config:
+
+```yaml title="Input config"
+db:
+  driver: mysql
+  user: ???
+  pass: ???
+```
+
+The override `db={user:root,pass:1234}` produces:
+
+```yaml title="Result"
+db:
+  driver: mysql   # preserved
+  user: root      # merged from override
+  pass: 1234      # merged from override
+```
+
+## Quoted values
+
+Use double or single quotes around values that contain spaces or special characters:
+
+```bash
+# Double quotes
+$ python my_app.py 'name="hello world"'
+
+# Single quotes
+$ python my_app.py "name='hello world'"
+```
+
+Best practices for CLI quoting:
+- Wrap the entire `key=value` pair in single quotes to protect it from shell expansion.
+- Do not quote keys.
+- Quote values only when they contain spaces or special characters.
+- Use double quotes inside the single-quoted wrapper when quoting is needed.
+
+```bash
+# Single quotes protect {}, commas, and $ from the shell
+$ python my_app.py 'db={user:root,pass:1234}'
+$ python my_app.py 'dir=/root/${name}'
+```
+
+<Tip>
+Uncertain whether your shell is mangling an override? Use `echo` to check: `echo 'db={a:10,b:20}'` should print the string verbatim.
+</Tip>
+
+## Extended grammar: sweep functions
+
+Hydra's extended grammar supports functions for sweeps, list operations, sorting, and type casting. These are primarily used with Hydra's sweeper plugins.
+
+### Choice sweep
+
+```bash
+$ python my_app.py db=mysql,postgresql          # shorthand: two or more comma-separated values
+$ python my_app.py db=choice(mysql,postgresql)  # explicit choice function
+```
+
+### Range sweep
+
+```bash
+$ python my_app.py lr=range(0.001,0.1,0.001)   # float range
+$ python my_app.py epochs=range(10,100,10)      # integer range
+```
+
+### Glob choice sweep
+
+Select all options in a config group matching a glob pattern:
+
+```bash
+$ python my_app.py schema=glob(*)                     # all schema options
+$ python my_app.py schema=glob(*,exclude=support)     # all except support
+```
+
+### Extending a list
+
+```bash
+$ python my_app.py tags=extend_list(extended,experimental)
+```
+
+Given the input config:
+
+```yaml
+tags:
+  - database
+  - log
+```
+
+The result is:
+
+```yaml
+tags:
+  - database
+  - log
+  - extended
+  - experimental
+```
+
+### Sorting and shuffling
+
+```bash
+$ python my_app.py 'seed=sort(3,1,2)'              # ChoiceSweep(1, 2, 3)
+$ python my_app.py 'seed=sort(3,1,2,reverse=true)' # ChoiceSweep(3, 2, 1)
+$ python my_app.py 'seed=shuffle(1,2,3)'           # shuffled choice
+```
+
+### Type casting
+
+```bash
+$ python my_app.py lr=float(10)    # 10.0
+$ python my_app.py port=int(3.14)  # 3
+$ python my_app.py flag=bool(1)    # true
+```
+
+## Shell-specific notes
+
+Different shells expand `{}`, `$`, `[]`, and `()` differently. If an override contains these characters, always wrap it in single quotes:
+
+<Tabs>
+  <Tab title="Bash">
+    ```bash
+    # Disable brace expansion and globbing for a session:
+    $ set +o braceexpand -o noglob +o histexpand
+
+    # Or quote per-command (preferred):
+    $ python my_app.py 'db={user:root,pass:1234}'
+    $ python my_app.py 'dir=/root/${name}'
+    ```
+  </Tab>
+  <Tab title="General rule">
+    Quote the entire `key=value` string with single quotes. Inside the single-quoted string, use double quotes when you need to quote a value:
+    ```bash
+    $ python my_app.py '+foo="{a: 10}"'
+    foo: '{a: 10}'
+
+    $ python my_app.py '+foo={a: 10}'
+    foo:
+      a: 10
+    ```
+  </Tab>
+</Tabs>
+
+## Override syntax quick reference
+
+| Intent | Syntax |
+|---|---|
+| Override config value | `key=value` |
+| Append new config key | `+key=value` |
+| Upsert config key | `++key=value` |
+| Remove config key | `~key` or `~key=value` |
+| Override group option | `group=option` |
+| Append group to defaults | `+group=option` |
+| Remove group from defaults | `~group` or `~group=option` |
+| Override nested group | `parent/group=option` |
+| Choice sweep | `key=a,b,c` or `key=choice(a,b,c)` |
+| Range sweep | `key=range(start,stop,step)` |
+| Glob sweep | `key=glob(*,exclude=foo)` |
+| Extend list | `key=extend_list(a,b,c)` |
+| Cast type | `key=int(val)`, `key=float(val)`, `key=str(val)` |
+
+<CardGroup cols={2}>
+  <Card title="Config files" icon="file" href="/concepts/config-files">
+    Understand the config values that overrides modify.
+  </Card>
+  <Card title="Config groups" icon="folder-tree" href="/concepts/config-groups">
+    See how group overrides change which YAML option is loaded.
+  </Card>
+  <Card title="Defaults list" icon="list" href="/concepts/defaults-list">
+    Learn how defaults list overrides interact with group defaults.
+  </Card>
+  <Card title="Structured configs" icon="code" href="/concepts/structured-configs">
+    Override Structured Config fields with full runtime type validation.
+  </Card>
+</CardGroup>

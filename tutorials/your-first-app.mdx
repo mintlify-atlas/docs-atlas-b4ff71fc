@@ -1,0 +1,429 @@
+---
+title: "Build your first Hydra app: a complete tutorial"
+description: "Step-by-step tutorial building a Hydra app from a bare CLI through config files, config groups, defaults lists, and multi-group composition."
+---
+
+This tutorial builds a Hydra application incrementally, starting from the simplest possible command-line app and adding one concept at a time: a config file, structured config access, config groups for swappable alternatives, a defaults list to avoid typing options on every run, and finally full composition across multiple config groups. Each step is a self-contained working example. By the end you will understand the core Hydra configuration model well enough to apply it to your own projects.
+
+## Step 1: A simple command-line app
+
+The simplest Hydra application requires only the `@hydra.main` decorator with no config file at all. Hydra creates an empty `DictConfig` and passes it to your function.
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None)
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+Run it with no arguments — you get an empty config:
+
+```bash
+$ python my_app.py
+{}
+```
+
+You can add values directly from the command line. The `+` prefix indicates that the field is new (not already present in the config):
+
+```bash
+$ python my_app.py +db.driver=mysql +db.user=omry +db.password=secret
+db:
+  driver: mysql
+  user: omry
+  password: secret
+```
+
+<Info>
+  The `version_base=None` parameter opts out of version-based behavior changes introduced in Hydra 1.2+. This is the recommended setting for new projects. See the upgrade guide for details.
+</Info>
+
+## Step 2: Adding a config file
+
+Typing all config values on the command line every time is tedious. Move them into a YAML config file instead.
+
+Create a `config.yaml` file in the same directory as your script:
+
+```yaml title="config.yaml"
+db:
+  driver: mysql
+  user: omry
+  password: secret
+```
+
+Update the decorator to point at the config file. The `config_path` is relative to `my_app.py`, and `config_name` is the filename without the `.yaml` extension:
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None, config_path=".", config_name="config")
+def my_app(cfg):
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+Now `config.yaml` loads automatically:
+
+```bash
+$ python my_app.py
+db:
+  driver: mysql
+  user: omry
+  password: secret
+```
+
+Override values without the `+` prefix — because the keys already exist in the loaded config:
+
+```bash
+$ python my_app.py db.user=root db.password=1234
+db:
+  driver: mysql
+  user: root
+  password: "1234"
+```
+
+Use `++` to override a value if it is already present, or add it if it is not:
+
+```bash
+# Override an existing key
+$ python my_app.py ++db.password=1234
+
+# Add a new key not in the file
+$ python my_app.py ++db.timeout=5
+```
+
+## Step 3: Using the config object
+
+The config object passed to your function is a `DictConfig` from OmegaConf. It supports attribute-style and dictionary-style access, value interpolation, and string interpolation.
+
+```yaml title="config.yaml"
+node:
+  loompa: 10                  # simple value
+  zippity: ${node.loompa}     # value interpolation
+  do: "oompa ${node.loompa}"  # string interpolation
+  waldo: ???                  # missing value — must be supplied before access
+```
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None, config_path=".", config_name="config")
+def my_app(cfg: DictConfig):
+    assert cfg.node.loompa == 10          # attribute-style access
+    assert cfg["node"]["loompa"] == 10    # dictionary-style access
+
+    assert cfg.node.zippity == 10         # value interpolation resolves to int
+    assert isinstance(cfg.node.zippity, int)
+    assert cfg.node.do == "oompa 10"      # string interpolation
+
+    cfg.node.waldo                        # raises MissingMandatoryValue
+
+if __name__ == "__main__":
+    my_app()
+```
+
+Accessing `waldo` before it is populated raises an exception:
+
+```text
+$ python my_app.py
+omegaconf.errors.MissingMandatoryValue: Missing mandatory value: node.waldo
+    full_key: node.waldo
+    object_type=dict
+```
+
+Supply the missing value from the command line:
+
+```bash
+$ python my_app.py node.waldo=found
+```
+
+<Tip>
+  Use `???` in your config to mark required values that have no sensible default. Hydra will raise a clear error if your application tries to access them before they are populated — acting as a built-in validation mechanism.
+</Tip>
+
+## Step 4: Config groups
+
+As your application grows you may want to swap out entire sections of the config. For example, you might want to benchmark your app against both MySQL and PostgreSQL without maintaining a separate config for each combination.
+
+A **config group** is a named directory of YAML files, each representing one valid option for that group. Selecting a non-existent option produces a helpful error listing the valid choices.
+
+### Creating config groups
+
+Move all config files into a `conf/` directory and create a `db/` subdirectory inside it:
+
+```text
+├── conf/
+│   └── db/
+│       ├── mysql.yaml
+│       └── postgresql.yaml
+└── my_app.py
+```
+
+<CodeGroup>
+
+```yaml conf/db/mysql.yaml
+driver: mysql
+user: omry
+password: secret
+```
+
+```yaml conf/db/postgresql.yaml
+driver: postgresql
+user: postgres_user
+password: drowssap
+timeout: 10
+```
+
+</CodeGroup>
+
+Update the app to point at the `conf/` directory:
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None, config_path="conf")
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+### Selecting a config group option
+
+Without selecting a group, the config is empty:
+
+```bash
+$ python my_app.py
+{}
+```
+
+Select an option from the `db` group with `+GROUP=OPTION`:
+
+```bash
+$ python my_app.py +db=postgresql
+db:
+  driver: postgresql
+  password: drowssap
+  timeout: 10
+  user: postgres_user
+```
+
+The group name (`db`) becomes the key under which the config content is placed in the final object. You can still override individual values on top of the selected group:
+
+```bash
+$ python my_app.py +db=postgresql db.timeout=20
+db:
+  driver: postgresql
+  password: drowssap
+  timeout: 20
+  user: postgres_user
+```
+
+## Step 5: Defaults list
+
+Typing `+db=mysql` on every invocation is repetitive. Add a **Defaults List** to your primary config file to declare which config group option to use by default.
+
+Create `conf/config.yaml`:
+
+```yaml title="conf/config.yaml"
+defaults:
+  - db: mysql
+```
+
+Update the decorator to reference it:
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+MySQL is now loaded automatically:
+
+```bash
+$ python my_app.py
+db:
+  driver: mysql
+  password: secret
+  user: omry
+```
+
+You can still override the default group selection from the command line (no `+` prefix required when overriding an existing default):
+
+```bash
+$ python my_app.py db=postgresql db.timeout=20
+db:
+  driver: postgresql
+  password: drowssap
+  timeout: 20
+  user: postgres_user
+```
+
+Remove a default entry entirely with `~`:
+
+```bash
+$ python my_app.py ~db
+{}
+```
+
+### Composition order and `_self_`
+
+When your primary config file contains both a Defaults List and config values, use `_self_` to declare where the primary config's values fit in the merge order:
+
+<Tabs>
+  <Tab title="Primary config wins">
+    ```yaml title="conf/config.yaml"
+    defaults:
+      - db: mysql
+      - _self_      # primary config merges last → its values win
+
+    db:
+      user: root
+    ```
+
+    Result — `db.user` comes from `config.yaml`, overriding `db/mysql.yaml`:
+
+    ```yaml
+    db:
+      driver: mysql   # from db/mysql.yaml
+      password: secret  # from db/mysql.yaml
+      user: root      # from config.yaml
+    ```
+  </Tab>
+  <Tab title="Group config wins">
+    ```yaml title="conf/config.yaml"
+    defaults:
+      - _self_        # primary config merges first → group config wins
+      - db: mysql
+
+    db:
+      user: root
+    ```
+
+    Result — `db.user` comes from `db/mysql.yaml`, overriding `config.yaml`:
+
+    ```yaml
+    db:
+      driver: mysql   # from db/mysql.yaml
+      password: secret  # from db/mysql.yaml
+      user: omry      # from db/mysql.yaml
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  Hydra 1.1 changed the default composition order from Hydra 1.0. If your primary config contains both a Defaults List and config values without `_self_`, Hydra 1.1 will emit a warning. Add `_self_` to suppress the warning and make the order explicit.
+</Warning>
+
+## Step 6: Composition across multiple groups
+
+With config groups, your application can support many orthogonal configuration dimensions. Instead of maintaining a separate config for every possible combination, you declare one config group per dimension and compose them.
+
+Extend the example to support multiple databases, UI styles, and data schemas:
+
+```text
+├── conf/
+│   ├── config.yaml
+│   ├── db/
+│   │   ├── mysql.yaml
+│   │   └── postgresql.yaml
+│   ├── schema/
+│   │   ├── school.yaml
+│   │   ├── support.yaml
+│   │   └── warehouse.yaml
+│   └── ui/
+│       ├── full.yaml
+│       └── view.yaml
+└── my_app.py
+```
+
+With 2 databases, 3 schemas, and 2 UI options, you already have 12 possible combinations. Without composition you would need 12 separate config files. A single field rename like `db.user` → `db.username` would require editing all 12 of them.
+
+Instead, use a single `config.yaml` that specifies one default per group:
+
+```yaml title="conf/config.yaml"
+defaults:
+  - db: mysql
+  - ui: full
+  - schema: school
+```
+
+Running the app composes the selected options into one config:
+
+```bash
+$ python my_app.py
+db:
+  driver: mysql
+  user: omry
+  pass: secret
+ui:
+  windows:
+    create_db: true
+    view: true
+schema:
+  database: school
+  tables:
+  - name: students
+    fields:
+    - name: string
+    - class: int
+  - name: exams
+    fields:
+    - profession: string
+    - time: data
+    - class: int
+```
+
+Switch any dimension from the command line without touching config files:
+
+```bash
+$ python my_app.py db=postgresql schema=warehouse
+```
+
+<Tip>
+  Adding a new database option only requires creating a single new YAML file inside `conf/db/`. The rest of your config structure stays unchanged.
+</Tip>
+
+### Summary
+
+<CardGroup cols={2}>
+  <Card title="Config groups" icon="folder-tree">
+    Each group holds one YAML file per option. Select an option with `GROUP=OPTION` from the command line or in the Defaults List.
+  </Card>
+  <Card title="Defaults List" icon="list">
+    Declare default group selections in `config.yaml` so you don't repeat them on every run. Override any default from the command line.
+  </Card>
+  <Card title="Composition" icon="layer-group">
+    Combine multiple config groups into one config object. Add a new group option by adding one file — no combinatorial config files needed.
+  </Card>
+  <Card title="Overrides" icon="terminal">
+    Any value in the composed config can be overridden from the command line with `key=value` syntax, regardless of which group it came from.
+  </Card>
+</CardGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Multirun" icon="arrows-rotate" href="/tutorials/multirun">
+    Run your app across every combination of config groups with a single command.
+  </Card>
+  <Card title="Structured configs" icon="shield-check" href="/concepts/structured-configs">
+    Use Python dataclasses to define type-safe, validated configuration schemas.
+  </Card>
+</CardGroup>

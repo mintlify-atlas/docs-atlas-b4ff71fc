@@ -1,0 +1,389 @@
+---
+title: "Hydra Override Grammar: Complete Reference"
+description: "Complete reference for Hydra's override grammar: key=value syntax, +/++/~ prefixes, types, lists, dicts, sweep functions, and shell quoting rules."
+---
+
+Hydra exposes a rich domain-specific language (DSL) for modifying configuration both from the command line and via the [Compose API](/reference/api). Overrides can target two things: the Defaults List (which config group files get loaded) and the config object itself (the values within those files). This page documents every piece of that grammar — from the simplest `key=value` assignment to advanced sweep functions used in hyperparameter optimization.
+
+## Basic syntax
+
+Every override takes one of these forms depending on the prefix character used before the key:
+
+| Form | Description |
+|------|-------------|
+| `key=value` | Override an existing config value. Raises an error if the key does not exist. |
+| `+key=value` | Append a new key. Raises an error if the key already exists in the config. |
+| `++key=value` | Append or override — adds the key if absent, overrides if present. |
+| `~key` or `~key=value` | Remove a key from the config object, or delete a config group from the Defaults List. |
+
+### Modifying the config object
+
+```bash
+# Override an existing value
+python my_app.py foo.bar=value
+
+# Append a new key not in the config
+python my_app.py +foo.extra=new_value
+
+# Append or override
+python my_app.py ++foo.bar=value
+
+# Remove a key
+python my_app.py ~foo.bar
+python my_app.py ~foo.bar=value   # also checks the current value matches
+```
+
+### Modifying the Defaults List
+
+```bash
+# Override selected config group option
+python my_app.py db=mysql
+python my_app.py server/db=mysql
+
+# Append a config group to the Defaults List
+python my_app.py +db=mysql
+
+# Remove a config group from the Defaults List
+python my_app.py ~db
+python my_app.py ~db=mysql
+```
+
+## Keys
+
+The key component (left side of `=`) can reference a config value, a config group, or a config group with an explicit package assignment.
+
+```bash
+foo.bar           # Dot-path into the config object
+hydra/launcher    # A config group (slash-separated)
+group@pkg         # Config group assigned to package "pkg"
+group@pkg1:pkg2   # Config group changing package from pkg1 to pkg2
+```
+
+## Primitive value types
+
+Hydra's parser recognises the following primitive types without any quoting:
+
+| Type | Examples | Notes |
+|------|----------|-------|
+| `id` | `foo`, `foo-bar_10` | Identifiers |
+| `null` | `null`, `NULL`, `Null` | Case-insensitive |
+| `int` | `0`, `10`, `-20`, `1_000_000` | Underscores allowed |
+| `float` | `3.14`, `-10e6`, `inf`, `-inf`, `nan` | Case-insensitive constants |
+| `bool` | `true`, `false`, `True`, `False`, `TRUE` | Case-insensitive |
+| `dot_path` | `foo.bar` | Used for config key references |
+| `interpolation` | `${foo.bar}`, `${oc.env:USER,me}` | OmegaConf resolver syntax |
+
+<Warning>
+  Always single-quote interpolations on the shell to prevent the shell from expanding `${}` before Hydra sees it:
+
+  ```bash
+  python my_app.py 'dir=/root/${name}'
+  ```
+</Warning>
+
+## Quoted values
+
+Hydra supports both single-quoted and double-quoted string values. Inside quotes, any character is accepted; some characters require escaping.
+
+<Tabs>
+  <Tab title="Double quotes">
+    ```bash
+    python my_app.py 'msg="hello there"'
+    python my_app.py 'msg="escaped \"double quote\""'
+    python my_app.py 'msg="the path is C:\\\"some folder\"\\"'
+    python my_app.py 'msg="1,2,3"'
+    python my_app.py 'msg="{a:10} ${xyz}"'
+    ```
+  </Tab>
+  <Tab title="Single quotes">
+    ```bash
+    python my_app.py "msg='hello there'"
+    python my_app.py "msg='escaped \'single quote\''"
+    python my_app.py "msg='1,2,3'"
+    python my_app.py "msg='{a:10} \${xyz}'"
+    ```
+  </Tab>
+</Tabs>
+
+**Quoting best practices:**
+
+- Wrap the entire `key=value` pair in single quotes (consumed by the shell).
+- Do not quote keys.
+- Only quote values when they contain spaces; quoting numbers or dicts turns them into strings.
+- When quoting values, prefer double quotes to avoid collision with the outer single-quoted shell wrapper.
+
+## Whitespace in unquoted values
+
+Unquoted values may contain non-leading, non-trailing whitespace. The shell normally splits on whitespace, so quote the whole override when using spaces in values:
+
+```bash
+python my_app.py 'msg=hello world'
+# Leading/trailing whitespace is stripped:
+python my_app.py 'msg=    hello world    '   # same as above
+```
+
+## Escaped characters in unquoted values
+
+These characters are special in unquoted values and must be backslash-escaped: `( ) [ ] { } : = , \t` (tab) and ` ` (space).
+
+```bash
+# Set dir to the string: job{a=1,b=2,c=3}
+python my_app.py 'dir=job\{a\=1\,b\=2\,c\=3\}'
+
+# Quoting is an alternative to escaping
+python my_app.py 'dir="A[B"'   # ok
+python my_app.py 'dir=A\[B'    # also ok
+```
+
+## Lists and dicts
+
+### Lists
+
+List values use square brackets with comma-separated elements. Lists are **assigned** (not merged), so they fully replace the existing list.
+
+```bash
+python my_app.py 'foo=[1,2,3]'
+python my_app.py 'nested=[a,[b,[c]]]'
+```
+
+<Warning>
+  Always single-quote overrides that contain lists or dicts to prevent the shell from interpreting `[`, `]`, `{`, and `}`.
+</Warning>
+
+### Dicts
+
+Dict values use curly braces with `key:value` pairs. Dicts are **merged** (not replaced), so existing keys not mentioned in the override are preserved.
+
+```bash
+python my_app.py 'foo={a:10,b:20}'
+python my_app.py 'nested={a:10,b:{c:30,d:40}}'
+```
+
+**Merge example:**
+
+<CodeGroup>
+
+```yaml Input config
+db:
+  driver: mysql
+  user: ???
+  pass: ???
+```
+
+```yaml After: db={user:root,pass:1234}
+db:
+  driver: mysql   # preserved
+  user: root
+  pass: 1234
+```
+
+</CodeGroup>
+
+## Extended grammar: sweep functions
+
+Sweep functions are only evaluated by sweepers in `--multirun` mode. They describe the space of values to sweep over rather than a single value.
+
+### Choice sweep
+
+The most common sweep type. A comma-separated list of two or more elements is equivalent to using `choice()` explicitly.
+
+```bash
+db=mysql,postgresql             # shorthand ChoiceSweep
+db=choice(mysql,postgresql)     # explicit form
+key="a,b","c,d"                 # elements can be quoted strings
+key=[a,b],[c,d]                 # elements can be lists
+key={a:10,b:20},{c:30,d:40}    # elements can be dicts
+```
+
+### Glob sweep
+
+Selects from all available options in a config group using glob patterns.
+
+```python
+# Signature
+def glob(
+    include: Union[List[str], str],
+    exclude: Optional[Union[List[str], str]] = None
+) -> Glob
+```
+
+```bash
+# Assuming schema group has: school, support, warehouse
+schema=glob(*)                          # school, support, warehouse
+schema=glob(*,exclude=support)          # school, warehouse
+schema=glob([s*,w*],exclude=school)     # support, warehouse
+```
+
+### Range sweep
+
+Sweeps over a discrete sequence of integer or floating-point values. Unlike Python's `range`, both integers and floats are supported.
+
+```python
+# Signature
+def range(
+    start: Union[int, float],
+    stop: Optional[Union[int, float]] = None,
+    step: Union[int, float] = 1
+) -> RangeSweep
+```
+
+```bash
+num=range(5)             # 0, 1, 2, 3, 4
+num=range(0,5)           # 0, 1, 2, 3, 4
+num=range(0,5,2)         # 0, 2, 4
+num=range(0,10,3.3)      # 0.0, 3.3, 6.6, 9.9
+num=range(-5,step=-1)    # 0, -1, -2, -3, -4
+```
+
+### Interval sweep
+
+Represents a continuous range of floating-point values. Used by optimizing sweepers such as Ax and Nevergrad. The basic sweeper does not support `interval`.
+
+```python
+# Signature
+def interval(start: Union[int, float], end: Union[int, float]) -> IntervalSweep
+```
+
+```bash
+lr=interval(1.0,5.0)    # 1.0 <= x < 5.0
+lr=interval(1,5)        # auto-cast to floats: 1.0 <= x < 5.0
+```
+
+### Tag
+
+Attaches arbitrary string metadata to a sweep. Advanced sweepers can use tags to alter their behaviour (e.g. apply log scaling).
+
+```python
+# Signature
+def tag(*args: Union[str, Sweep], sweep: Optional[Sweep] = None) -> Sweep
+```
+
+```bash
+lr=tag(log,interval(0,1))       # 0.0 <= x < 1.0, tags=[log]
+lr=tag(foo,bar,interval(0,1))   # 0.0 <= x < 1.0, tags=[foo, bar]
+```
+
+## List manipulation functions
+
+### extend_list
+
+Appends values to an existing list in the config without replacing it.
+
+```python
+# Signature
+def extend_list(*args: Any) -> ListExtensionOverrideValue
+```
+
+<CodeGroup>
+
+```yaml Input config
+tags:
+  - database
+  - log
+```
+
+```yaml After: tag=extend_list(extended,experimental)
+tags:
+  - database
+  - log
+  - extended
+  - experimental
+```
+
+</CodeGroup>
+
+<Note>
+  `extend_list` cannot be combined with append (`+`), append-or-override (`++`), or remove (`~`) prefixes.
+</Note>
+
+### sort
+
+Sorts a list or sweep. Supports `reverse=true` to invert order.
+
+```bash
+sort(1,3,2)                      # ChoiceSweep(1,2,3)
+sort(1,3,2,reverse=true)         # ChoiceSweep(3,2,1)
+sort(choice(1,2,3))              # ChoiceSweep(1,2,3)
+sort(range(10,1))                # range in ascending order
+sort([1,3,2])                    # [1,2,3]
+sort(list=[1,3,2],reverse=true)  # [3,2,1]
+```
+
+### shuffle
+
+Randomly shuffles a list or sweep. Does not support `interval`.
+
+```bash
+shuffle(a,b,c)                         # shuffled a, b, c
+shuffle(choice(a,b,c))                 # shuffled ChoiceSweep
+shuffle(range(1,10))                   # shuffled RangeSweep
+shuffle([a,b,c])                       # shuffled list
+```
+
+## Type casting functions
+
+Hydra provides casting functions that work on primitive values, lists, dicts, and sweeps. Available casts: `int()`, `float()`, `str()`, `bool()`, `json_str()`.
+
+```bash
+int(3.14)             # 3
+float(10)             # 10.0
+str(10)               # "10"
+bool(1)               # true
+float(range(1,10))    # range(1.0, 10.0)
+str([1,2,3])          # ['1', '2', '3']
+str({a:10})           # {a: '10'}
+json_str({a:10})      # '{"a": 10}'
+```
+
+<Note>
+  Hydra's `bool()` cast differs from Python's: `bool("true")` returns `true` and `bool("false")` returns `false`. Any other string raises `ValueError`. Python's `bool()` returns `True` for any non-empty string.
+</Note>
+
+### Type casting conversion matrix
+
+| Input | `int()` | `float()` | `str()` | `bool()` |
+|-------|---------|-----------|---------|----------|
+| `10` | `10` | `10.0` | `"10"` | `true` |
+| `0` | `0` | `0.0` | `"0"` | `false` |
+| `3.14` | `3` | `3.14` | `"3.14"` | `true` |
+| `inf` | error | `inf` | `'inf'` | `true` |
+| `nan` | error | `nan` | `'nan'` | `true` |
+| `"10"` | `10` | `10.0` | `"10"` | error |
+| `"true"` | error | error | `"true"` | `true` |
+| `"false"` | error | error | `"false"` | `false` |
+| `true` | `1` | `1.0` | `"true"` | `true` |
+| `false` | `0` | `0.0` | `"false"` | `false` |
+| `[0,1,2]` | `[0,1,2]` | `[0.0,1.0,2.0]` | `["0","1","2"]` | `[false,true,true]` |
+| `{a:10}` | `{a:10}` | `{a:10.0}` | `{a:"10"}` | `{a:true}` |
+
+## Working with shells
+
+Different shells interpret special characters differently. The safest rule is: when in doubt, wrap the entire `key=value` pair in single quotes.
+
+```bash
+# Check what your shell sees before passing to Hydra
+$ echo foo_{a:10,b:20} ${HOME} [b,c]*
+foo_a:10 foo_b:20 /home/omry build_helpers   # shell expanded!
+
+$ echo 'foo_{a:10,b:20}' '${HOME}' '[b,c]*'
+foo_{a:10,b:20} ${HOME} [b,c]*               # passed through correctly
+```
+
+### Bash tips
+
+You can disable brace expansion, globbing, and history expansion for a session. Note this changes your entire shell session:
+
+```bash
+set +o braceexpand -o noglob +o histexpand
+# Now braces and globs are passed through, but () still need quoting:
+echo 'key=choice(a,b,c)'   # correct
+```
+
+### Passing double quotes to Hydra
+
+If you need to include double-quoted strings in overrides, wrap the outer value in single quotes:
+
+```bash
+$ echo '"hello world"'
+"hello world"
+```

@@ -1,0 +1,406 @@
+---
+title: "Instantiating Objects and Calling Functions in Hydra"
+description: "How to use hydra.utils.instantiate() and call() with _target_, _recursive_, _convert_, and _partial_ to create objects from config."
+---
+
+Hydra's `hydra.utils.instantiate()` function (and its alias `hydra.utils.call()`) lets you construct objects and invoke callables whose identity is specified entirely in configuration. This pattern decouples the calling code from the concrete implementation: your app logic only depends on the interface, while the actual class or function used at runtime is determined by the config. `instantiate` is the preferred name when constructing objects; `call` is preferred when invoking functions or methods.
+
+<Warning>
+  Because `instantiate` can execute arbitrary Python callables specified in
+  config, only use it with configs you trust. Hydra maintains a default
+  blocklist of sensitive modules. To allowlist specific modules, set the
+  `HYDRA_INSTANTIATE_ALLOWLIST_OVERRIDE` environment variable to a
+  colon-separated list of dotpaths, e.g.
+  `HYDRA_INSTANTIATE_ALLOWLIST_OVERRIDE=os.rename:shutil.move`.
+</Warning>
+
+## The `_target_` key
+
+Every config passed to `instantiate()` must contain a `_target_` key whose
+value is a fully qualified dotpath to a class, function, static method, class
+method, or other callable. All other non-reserved keys in the config are passed
+as named arguments to the target.
+
+```python
+def instantiate(config: Any, *args: Any, **kwargs: Any) -> Any:
+    """
+    :param config: A config object containing _target_ and optional parameters.
+    :param args: Optional positional parameters passed through to the target.
+    :param kwargs: Optional named parameters that override config values.
+    :return: The instantiated object or the return value of the callable.
+    """
+
+# Alias — semantically equivalent
+call = instantiate
+```
+
+## Simple usage
+
+Given a class and a matching YAML config, `instantiate` creates the object with
+a single call:
+
+```python title="my_app.py"
+class Optimizer:
+    algo: str
+    lr: float
+
+    def __init__(self, algo: str, lr: float) -> None:
+        self.algo = algo
+        self.lr = lr
+```
+
+<CodeGroup>
+
+```yaml config.yaml
+optimizer:
+  _target_: my_app.Optimizer
+  algo: SGD
+  lr: 0.01
+```
+
+```python instantiation
+from hydra.utils import instantiate
+
+opt = instantiate(cfg.optimizer)
+print(opt)
+# Optimizer(algo=SGD,lr=0.01)
+
+# Override a parameter at the call site
+opt = instantiate(cfg.optimizer, lr=0.2)
+print(opt)
+# Optimizer(algo=SGD,lr=0.2)
+```
+
+</CodeGroup>
+
+Named arguments in the config can be selectively overridden by passing keyword
+arguments directly to `instantiate()`. This lets you keep defaults in config
+while supplying runtime-specific values in code.
+
+## Using config files for swappable implementations
+
+A common pattern is to maintain one config file per implementation and select
+between them via the defaults list or command-line overrides:
+
+```python title="my_app.py"
+class MySQLConnection:
+    def __init__(self, host: str, user: str, password: str) -> None:
+        self.host = host
+
+    def connect(self) -> None:
+        print(f"MySQL connecting to {self.host}")
+
+
+class PostgreSQLConnection:
+    def __init__(self, host: str, user: str, password: str, database: str) -> None:
+        self.host = host
+
+    def connect(self) -> None:
+        print(f"PostgreSQL connecting to {self.host}")
+```
+
+<CodeGroup>
+
+```yaml db/mysql.yaml
+_target_: my_app.MySQLConnection
+host: localhost
+user: root
+password: 1234
+```
+
+```yaml db/postgresql.yaml
+_target_: my_app.PostgreSQLConnection
+host: localhost
+user: root
+password: 1234
+database: tutorial
+```
+
+```yaml config.yaml
+defaults:
+  - db: mysql
+```
+
+</CodeGroup>
+
+```python title="Using instantiate in @hydra.main"
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def my_app(cfg):
+    connection = hydra.utils.instantiate(cfg.db)
+    connection.connect()
+```
+
+Switching from MySQL to PostgreSQL requires only a command-line override:
+
+```bash
+python my_app.py db=postgresql
+```
+
+## Recursive instantiation
+
+When a config node contains nested nodes that also have `_target_` keys, Hydra
+instantiates all of them recursively by default. This means a single
+`instantiate()` call at the top level constructs the entire object graph:
+
+```python title="Additional classes"
+class Dataset:
+    def __init__(self, name: str, path: str) -> None:
+        self.name = name
+        self.path = path
+
+
+class Trainer:
+    def __init__(self, optimizer: Optimizer, dataset: Dataset) -> None:
+        self.optimizer = optimizer
+        self.dataset = dataset
+```
+
+```yaml title="config.yaml"
+trainer:
+  _target_: my_app.Trainer
+  optimizer:
+    _target_: my_app.Optimizer
+    algo: SGD
+    lr: 0.01
+  dataset:
+    _target_: my_app.Dataset
+    name: Imagenet
+    path: /datasets/imagenet
+```
+
+```python title="Single call instantiates entire graph"
+trainer = instantiate(cfg.trainer)
+# Trainer(
+#   optimizer=Optimizer(algo=SGD,lr=0.01),
+#   dataset=Dataset(name=Imagenet, path=/datasets/imagenet)
+# )
+```
+
+You can override nested parameters at the call site using dicts:
+
+```python
+trainer = instantiate(
+    cfg.trainer,
+    optimizer={"lr": 0.3},
+    dataset={"name": "cifar10", "path": "/datasets/cifar10"},
+)
+```
+
+### Disabling recursive instantiation
+
+Set `_recursive_=False` to receive raw `DictConfig` objects for nested nodes
+instead of instantiated objects:
+
+```python
+trainer = instantiate(cfg.trainer, _recursive_=False)
+# Trainer(
+#   optimizer={'_target_': 'my_app.Optimizer', 'algo': 'SGD', 'lr': 0.01},
+#   dataset={'_target_': 'my_app.Dataset', 'name': 'Imagenet', ...}
+# )
+```
+
+`_recursive_` can also be set directly in the config node.
+
+## The `_convert_` parameter
+
+By default, Hydra passes `DictConfig` and `ListConfig` objects from OmegaConf
+to the target callable. The `_convert_` parameter controls how these containers
+are converted before being passed:
+
+| Value | Behavior |
+|---|---|
+| `"none"` | Default. Passes `DictConfig` / `ListConfig` as-is. |
+| `"partial"` | Converts plain dicts and lists, but Structured Configs remain as `DictConfig`. |
+| `"object"` | Converts plain dicts and lists; Structured Configs become instances of the backing dataclass/attrs class. |
+| `"all"` | Converts everything to plain Python primitives, including Structured Configs. |
+
+```python
+from dataclasses import dataclass
+from omegaconf import DictConfig, OmegaConf
+from hydra.utils import instantiate
+
+@dataclass
+class Foo:
+    a: int = 123
+
+class MyTarget:
+    def __init__(self, foo, bar):
+        self.foo = foo
+        self.bar = bar
+
+cfg = OmegaConf.create({
+    "_target_": "__main__.MyTarget",
+    "foo": Foo(),
+    "bar": {"b": 456},
+})
+
+obj_none = instantiate(cfg, _convert_="none")
+assert isinstance(obj_none.foo, DictConfig)   # OmegaConf container
+assert isinstance(obj_none.bar, DictConfig)
+
+obj_partial = instantiate(cfg, _convert_="partial")
+assert isinstance(obj_partial.foo, DictConfig) # Structured Config kept
+assert isinstance(obj_partial.bar, dict)        # plain dict converted
+
+obj_object = instantiate(cfg, _convert_="object")
+assert isinstance(obj_object.foo, Foo)          # dataclass instance
+assert isinstance(obj_object.bar, dict)
+
+obj_all = instantiate(cfg, _convert_="all")
+assert isinstance(obj_all.foo, dict)            # everything is a plain dict
+assert isinstance(obj_all.bar, dict)
+```
+
+## Partial instantiation with `_partial_`
+
+Setting `_partial_=True` returns a `functools.partial` object instead of an
+instantiated object. This is useful when some constructor arguments are not yet
+available at config composition time:
+
+```python title="Example classes"
+class Optimizer:
+    def __init__(self, algo: str, lr: float) -> None:
+        self.algo = algo
+        self.lr = lr
+
+
+class Model:
+    def __init__(self, optim_partial, lr: float):
+        self.optim = optim_partial(lr=lr)
+        self.lr = lr
+```
+
+```yaml title="config.yaml"
+model:
+  _target_: my_app.Model
+  optim_partial:
+    _partial_: true
+    _target_: my_app.Optimizer
+    algo: SGD
+  lr: 0.01
+```
+
+```python title="Instantiation"
+model = instantiate(cfg.model)
+# Model(Optimizer=Optimizer(algo=SGD,lr=0.01),lr=0.01)
+```
+
+<Tip>
+  Using `_partial_=True` at the top level and caching the factory can
+  significantly speed up repeated instantiations of the same config, because
+  the config parsing cost is paid only once.
+
+  ```python
+  factory = instantiate(config, _partial_=True)
+  obj1 = factory()
+  obj2 = factory()
+  ```
+
+  Note that nested objects are re-used across calls to `factory()`. If you
+  need a fresh nested object each time, use regular (non-partial) instantiation.
+</Tip>
+
+## Positional arguments with `_args_`
+
+Use the `_args_` key in a config node to specify positional arguments:
+
+```python
+obj = instantiate(
+    cfg.object,
+    1, 2,                        # positional args for the top-level target
+    child={"_args_": [3, 4]},    # positional args for a nested child object
+)
+```
+
+## Lookup utilities: get_class, get_method, get_object
+
+Hydra exposes three standalone functions that use the same dotpath lookup
+machinery as `instantiate` without constructing anything:
+
+```python
+from hydra.utils import get_class, get_method, get_object
+
+def get_class(path: str) -> type:
+    """Look up a class by dotpath. Fails if the path does not point to a class."""
+    ...
+
+def get_method(path: str) -> Callable[..., Any]:
+    """Look up a callable by dotpath. Fails if not callable."""
+    ...
+
+# get_static_method is an alias for get_method
+
+def get_object(path: str) -> Any:
+    """Look up any object by dotpath."""
+    ...
+```
+
+These are useful when you want to resolve a class or function from config
+without immediately invoking it:
+
+```python
+import my_module
+from hydra.utils import get_class, get_method
+
+assert get_class("my_module.MyClass") is my_module.MyClass
+assert get_method("my_module.my_function") is my_module.my_function
+```
+
+<Note>
+  To target Python built-in functions such as `len` or `print`, use the
+  `builtins` module dotpath:
+
+  ```python
+  instantiate({"_target_": "builtins.len"}, [1, 2, 3])  # returns 3
+  ```
+
+  Using just `"len"` without the `builtins.` prefix will raise an
+  `InstantiationException`.
+</Note>
+
+## Using Structured Configs with instantiate
+
+You can define the `_target_` field directly on a dataclass to make the config
+self-describing. This gives you type safety and IDE completion in addition to
+runtime instantiation:
+
+```python title="my_app.py"
+from dataclasses import dataclass, field
+from typing import List, Any
+from omegaconf import MISSING
+from hydra.core.config_store import ConfigStore
+from hydra.utils import instantiate
+import hydra
+
+@dataclass
+class MySQLConfig:
+    _target_: str = "my_app.MySQLConnection"
+    driver: str = "MySQL"
+    host: str = "localhost"
+    port: int = 1234
+
+@dataclass
+class PostgreSQLConfig:
+    _target_: str = "my_app.PostgreSQLConnection"
+    driver: str = "PostgreSQL"
+    host: str = "localhost"
+    port: int = 5678
+    timeout: int = 10
+
+cs = ConfigStore.instance()
+cs.store(group="db", name="mysql", node=MySQLConfig)
+cs.store(group="db", name="postgresql", node=PostgreSQLConfig)
+
+@hydra.main(version_base=None, config_name="config")
+def my_app(cfg) -> None:
+    connection = instantiate(cfg.db)
+    connection.connect()
+```
+
+```bash
+$ python my_app.py
+MySQL connecting to localhost
+
+$ python my_app.py db=postgresql
+PostgreSQL connecting to localhost
+```

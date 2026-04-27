@@ -1,0 +1,281 @@
+---
+title: "Hydra multirun: sweep configs with one command"
+description: "Use Hydra's multirun mode to run your application across multiple config combinations, sweep parameter ranges, and manage per-run output directories."
+---
+
+Multirun is one of Hydra's most powerful features. Instead of running your application once with a single configuration, multirun lets you launch it across many configurations with a single command — sweeping over config groups, numeric ranges, or glob patterns. This page covers how to enable multirun, how to define sweep parameters, how per-run output directories work, and how to enable tab completion to speed up CLI usage.
+
+## Enabling multirun
+
+There are two ways to put Hydra into multirun mode.
+
+### Using the `--multirun` flag
+
+Pass `--multirun` (or its short form `-m`) before your override arguments:
+
+```bash
+python my_app.py --multirun db=mysql,postgresql
+```
+
+```bash
+python my_app.py -m db=mysql,postgresql schema=warehouse,support,school
+```
+
+### Setting `hydra.mode` in config (Hydra 1.2+)
+
+Set `hydra.mode=MULTIRUN` in your config or as a command-line override to make multirun the default for that invocation:
+
+```bash
+python my_app.py hydra.mode=MULTIRUN db=mysql,postgresql schema=warehouse,support,school
+```
+
+You can also set it permanently in your config to always run in multirun mode:
+
+```yaml title="conf/config.yaml"
+hydra:
+  mode: MULTIRUN
+```
+
+<Warning>
+  If you set `hydra.mode=RUN` in your config but pass `--multirun` on the command line, Hydra resolves the conflict in favor of `MULTIRUN` and emits a `UserWarning`. The resolution table below shows all combinations.
+</Warning>
+
+### Mode resolution matrix
+
+| Config value | CLI flag | Runtime mode |
+|---|---|---|
+| `hydra.mode=RUN` | *(none)* | `RUN` |
+| `hydra.mode=RUN` | `--multirun` | `MULTIRUN` (with UserWarning) |
+| `hydra.mode=MULTIRUN` | *(none)* | `MULTIRUN` |
+| `hydra.mode=MULTIRUN` | `--multirun` | `MULTIRUN` |
+| *(default / None)* | *(none)* | `RUN` |
+| *(default / None)* | `--multirun` | `MULTIRUN` |
+
+## Sweeping with comma-separated values
+
+The most common sweep syntax is a comma-separated list of options for a config group or value:
+
+```bash
+python my_app.py --multirun db=mysql,postgresql schema=warehouse,support,school
+```
+
+Hydra computes the Cartesian product and launches one job per combination:
+
+```text
+[2021-01-20 17:25:03,317][HYDRA] Launching 6 jobs locally
+[2021-01-20 17:25:03,318][HYDRA]        #0 : db=mysql schema=warehouse
+[2021-01-20 17:25:03,458][HYDRA]        #1 : db=mysql schema=support
+[2021-01-20 17:25:03,602][HYDRA]        #2 : db=mysql schema=school
+[2021-01-20 17:25:03,755][HYDRA]        #3 : db=postgresql schema=warehouse
+[2021-01-20 17:25:03,895][HYDRA]        #4 : db=postgresql schema=support
+[2021-01-20 17:25:04,040][HYDRA]        #5 : db=postgresql schema=school
+```
+
+## Advanced sweep syntax
+
+Hydra's extended override grammar supports several sweep types beyond comma-separated lists:
+
+```python
+# Integer range
+x=range(1,10)             # expands to 1,2,...,9
+
+# Glob match against available config options
+schema=glob(*)            # warehouse, support, school
+schema=glob(*,exclude=w*) # support, school (excludes warehouse)
+```
+
+<Info>
+  See the [Extended Override Syntax](/reference/override-grammar) reference for the full grammar, including choice sweeps, interval sweeps, and tag overrides.
+</Info>
+
+## Defining sweep parameters in config
+
+You can encode sweep parameters directly in your config file using `hydra.sweeper.params`. This is useful when you want a reproducible default sweep without relying on command-line arguments:
+
+```yaml title="conf/config.yaml"
+hydra:
+  sweeper:
+    params:
+      db: mysql,postgresql
+      schema: warehouse,support,school
+```
+
+Running with just `-m` now uses the config-defined sweep:
+
+```bash
+python my_app.py -m
+```
+
+If you also provide command-line sweep overrides, they take precedence over the config-defined sweep for the overridden keys:
+
+```bash
+# Command-line wins for db; config sweep still applies for schema
+python my_app.py -m db=mysql
+```
+
+```text
+[2021-01-20 17:25:03,317][HYDRA] Launching 3 jobs locally
+[2021-01-20 17:25:03,318][HYDRA]        #0 : db=mysql schema=warehouse
+[2021-01-20 17:25:03,458][HYDRA]        #1 : db=mysql schema=support
+[2021-01-20 17:25:03,602][HYDRA]        #2 : db=mysql schema=school
+```
+
+<Note>
+  The `hydra.sweeper.params` approach only applies to Hydra's built-in `BasicSweeper`. Plugin sweepers (Ax, Optuna, Nevergrad) have their own configuration schemas.
+</Note>
+
+## Output directories in multirun
+
+Each job in a sweep gets its own output directory nested under `multirun/` rather than `outputs/`:
+
+```text
+multirun/
+└── 2024-01-15/
+    └── 14-32-07/
+        ├── 0/          # job #0: db=mysql schema=warehouse
+        │   ├── .hydra/
+        │   └── my_app.log
+        ├── 1/          # job #1: db=mysql schema=support
+        │   ├── .hydra/
+        │   └── my_app.log
+        └── ...
+```
+
+Each job's `.hydra/` subdirectory contains the resolved config, Hydra metadata, and the specific overrides used for that job — making every individual sweep job reproducible.
+
+### Accessing the output directory
+
+You can retrieve the output directory path at runtime via the Hydra config:
+
+```python title="my_app.py"
+import os
+from omegaconf import DictConfig
+import hydra
+
+@hydra.main(version_base=None)
+def my_app(_cfg: DictConfig) -> None:
+    print(f"Working directory : {os.getcwd()}")
+    print(f"Output directory  : {hydra.core.hydra_config.HydraConfig.get().runtime.output_dir}")
+
+if __name__ == "__main__":
+    my_app()
+```
+
+```text
+$ python my_app.py
+Working directory : /home/omry/dev/hydra
+Output directory  : /home/omry/dev/hydra/outputs/2019-09-25/15-16-17
+```
+
+### Automatically changing to the output directory
+
+By default (Hydra 1.2+), the working directory does not change when your function runs. Set `hydra.job.chdir=True` to have Hydra call `os.chdir` to the output directory before invoking your function:
+
+```bash
+python my_app.py hydra.job.chdir=True
+```
+
+When `chdir` is enabled, use `get_original_cwd()` to access the directory you started from:
+
+```python
+from hydra.utils import get_original_cwd, to_absolute_path
+from omegaconf import DictConfig
+import hydra
+import os
+
+@hydra.main(version_base=None)
+def my_app(_cfg: DictConfig) -> None:
+    print(f"Current working directory : {os.getcwd()}")
+    print(f"Original working directory: {get_original_cwd()}")
+    print(f"to_absolute_path('foo')   : {to_absolute_path('foo')}")
+
+if __name__ == "__main__":
+    my_app()
+```
+
+```text
+Current working directory : /home/omry/dev/hydra/outputs/2019-10-23/10-53-03
+Original working directory: /home/omry/dev/hydra
+to_absolute_path('foo')   : /home/omry/dev/hydra/foo
+```
+
+## Launcher plugins
+
+By default, Hydra runs multirun jobs locally and serially — one job finishes before the next starts. Launcher plugins change this behavior:
+
+<CardGroup cols={2}>
+  <Card title="JobLib Launcher" icon="server">
+    Runs sweep jobs in parallel using Python multiprocessing on your local machine. Useful for CPU-bound sweeps.
+  </Card>
+  <Card title="Submitit Launcher" icon="cloud">
+    Submits jobs to a SLURM cluster. Ideal for large parameter sweeps on HPC infrastructure.
+  </Card>
+</CardGroup>
+
+Install a launcher with `pip install hydra-joblib-launcher` (or the relevant plugin package) and configure it in your config.
+
+## Sweeper plugins
+
+The built-in `BasicSweeper` performs a full Cartesian product over specified values. Sweeper plugins replace this with smarter search strategies:
+
+<CardGroup cols={2}>
+  <Card title="Ax Sweeper" icon="chart-line">
+    Uses the Ax platform for Bayesian optimization and adaptive experimentation to find optimal parameter combinations.
+  </Card>
+  <Card title="Optuna Sweeper" icon="magnifying-glass">
+    Integrates Optuna for hyperparameter optimization using pruning and sampling algorithms.
+  </Card>
+</CardGroup>
+
+## Tab completion
+
+Hydra can generate shell tab completion for your application's config keys, config group names, and values. This is especially useful when your config has many keys or groups.
+
+To install tab completion, run your application with `--hydra-help` to get the exact installation command for your shell:
+
+```bash
+python my_app.py --hydra-help
+```
+
+Hydra supports **Bash**, **Zsh**, and **Fish**.
+
+<AccordionGroup>
+  <Accordion title="Bash">
+    Follow the instructions printed by `--hydra-help`. After sourcing the completion script, tab completion works for config groups, config keys, and values.
+  </Accordion>
+  <Accordion title="Zsh">
+    Add the following to your `.zshrc` after `compinit`, then restart your shell:
+
+    ```bash
+    autoload -Uz bashcompinit && bashcompinit
+    ```
+
+    Then follow the Bash installation instructions from `--hydra-help`.
+
+    Note: Zsh does not support tilde-prefix deletions (`~key`) in tab completion due to shell tilde expansion behavior.
+  </Accordion>
+  <Accordion title="Fish">
+    Fish shell support requires version 3.1.2 or later. Follow the instructions from `--hydra-help`.
+
+    Note: Fish does not support tilde-prefix deletions (`~key`) in tab completion due to shell tilde expansion behavior.
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  Tab completion completes config group names, individual config key paths, and known values. To complete file paths, start them with `/` or `./`.
+</Tip>
+
+<Note>
+  Hydra composes configs lazily at job-launch time during a multirun. If you modify code or config files after a sweep has started, the remaining jobs will pick up the changes. Avoid modifying configs mid-sweep to keep results consistent.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Your first app" icon="graduation-cap" href="/tutorials/your-first-app">
+    Revisit the full step-by-step tutorial if you want to review config groups and composition.
+  </Card>
+  <Card title="Plugins overview" icon="puzzle-piece" href="/plugins/overview">
+    Explore launcher and sweeper plugins for distributed and optimized sweeps.
+  </Card>
+</CardGroup>

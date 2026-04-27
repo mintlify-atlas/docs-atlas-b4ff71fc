@@ -1,0 +1,314 @@
+---
+title: "Configuring Hydra: Logging, Output Dir, and Job Settings"
+description: "Configure Hydra itself: job name, working directory patterns, logging behavior, app help text, and built-in OmegaConf resolvers for your app."
+---
+
+Hydra is itself configured through the same composition system you use for your application. Its own configuration lives under the `hydra` key and is composed from multiple built-in config files covering logging, output directories, the launcher, the sweeper, and job settings. You can override any part of Hydra's configuration from within your app config, from a dedicated override file, or directly from the command line — using exactly the same override syntax you use for your own configs.
+
+## Viewing the Hydra config
+
+Inspect the full Hydra configuration for your app without running it by passing `--cfg hydra`:
+
+```bash
+python my_app.py --cfg hydra
+```
+
+This prints the composed Hydra config, including defaults for logging, output directory patterns, job settings, and more. The internal default structure is:
+
+```yaml title="hydra/config (partial)"
+defaults:
+  - job_logging: default     # Job's logging config
+  - launcher: basic          # Launcher config
+  - sweeper: basic           # Sweeper config
+  - output: default          # Output directory
+```
+
+## Accessing the Hydra config at runtime
+
+The Hydra config is stripped from the `cfg` object passed to your `@hydra.main()` function to reduce clutter. There are two ways to access it at runtime:
+
+<Tabs>
+  <Tab title="In config (resolver)">
+    Use the `hydra` OmegaConf resolver with a colon separator:
+
+    ```yaml
+    # Reference hydra.job.name in your own config value
+    config_name: ${hydra:job.name}
+    ```
+
+    Note the syntax: the resolver is `hydra`, and the key follows the colon.
+  </Tab>
+  <Tab title="In code (HydraConfig)">
+    Import and use the `HydraConfig` singleton anywhere in your application code:
+
+    ```python
+    from hydra.core.hydra_config import HydraConfig
+
+    @hydra.main()
+    def my_app(cfg: DictConfig) -> None:
+        print(HydraConfig.get().job.name)
+        print(HydraConfig.get().runtime.output_dir)
+    ```
+  </Tab>
+</Tabs>
+
+## Job configuration (`hydra.job`)
+
+The `hydra.job` node controls settings that apply to each individual job run.
+
+### Job name
+
+The job name defaults to the Python filename without the extension (e.g., `train.py` → `train`). It is used as the log file name (`{job_name}.log`) and in output directory patterns. Override it in config or on the command line:
+
+```bash
+python my_app.py hydra.job.name=my_experiment
+```
+
+### Environment variables (`env_set` and `env_copy`)
+
+Use `hydra.job.env_set` to set environment variables for the launched job. This is useful for controlling underlying libraries:
+
+```yaml
+hydra:
+  job:
+    env_set:
+      OMP_NUM_THREADS: "1"
+```
+
+You can use interpolation to dynamically set values. For example, automatically assign the `RANK` environment variable to match the sweep job number for distributed training:
+
+```yaml
+hydra:
+  job:
+    env_set:
+      RANK: ${hydra:job.num}
+```
+
+Use `hydra.job.env_copy` to copy local environment variables to the job environment — particularly useful for remote job execution:
+
+```yaml
+hydra:
+  job:
+    env_copy:
+      - AWS_KEY
+      - WANDB_API_KEY
+```
+
+### Working directory (`hydra.job.chdir`)
+
+`hydra.job.chdir` controls whether Hydra calls `os.chdir()` to the output directory before invoking your task function. The default changed in Hydra 1.2:
+
+- `version_base="1.1"` or unset: `chdir=True` (working directory changes to output dir)
+- `version_base=None` or `"1.2"`: `chdir=False` (working directory stays unchanged, recommended)
+
+To enable changing to the output directory:
+
+```yaml
+hydra:
+  job:
+    chdir: true
+```
+
+## Output directory patterns (`hydra.run` and `hydra.sweep`)
+
+Hydra creates a per-run output directory that stores logs and the `.hydra` config snapshot. The path is controlled by `hydra.run.dir` (single runs) and `hydra.sweep.dir` / `hydra.sweep.subdir` (multirun sweeps).
+
+### Single run directory
+
+```yaml title="Group outputs by date and time (default-like)"
+hydra:
+  run:
+    dir: ./outputs/${now:%Y-%m-%d}/${now:%H-%M-%S}
+```
+
+```yaml title="Group by job name"
+hydra:
+  run:
+    dir: outputs/${hydra.job.name}/${now:%Y-%m-%d_%H-%M-%S}
+```
+
+```yaml title="Include config values in the path"
+hydra:
+  run:
+    dir: outputs/${now:%Y-%m-%d_%H-%M-%S}/opt:${optimizer.type}
+```
+
+### Multirun sweep directory
+
+```yaml title="Default sweep structure"
+hydra:
+  sweep:
+    dir: multirun/${now:%Y-%m-%d}/${now:%H-%M-%S}
+    subdir: ${hydra.job.num}
+```
+
+Running `python my_app.py --multirun a=a1,a2,a3` with the above config creates:
+
+```
+multirun/
+└── 2024-01-15/
+    └── 10-30-00/
+        ├── 0/
+        ├── 1/
+        └── 2/
+```
+
+### Using `override_dirname` for descriptive directories
+
+`hydra.job.override_dirname` is automatically populated from command-line overrides. Use it to create self-describing output directories:
+
+```yaml title="config.yaml"
+hydra:
+  sweep:
+    dir: multirun
+    subdir: ${hydra.job.override_dirname}
+```
+
+```bash
+python my_app.py --multirun batch_size=32 learning_rate=0.1,0.01
+```
+
+Result:
+```
+multirun/
+├── batch_size=32,learning_rate=0.01/
+└── batch_size=32,learning_rate=0.1/
+```
+
+Exclude certain keys (like a random seed) from the dirname while still using them in subdirectories:
+
+```yaml
+hydra:
+  run:
+    dir: output/${hydra.job.override_dirname}/seed=${seed}
+  job:
+    config:
+      override_dirname:
+        exclude_keys:
+          - seed
+```
+
+## Customizing logging
+
+Hydra configures Python's `logging` module via `dictConfig`. There are two logging configurations: one for Hydra itself (`hydra_logging`) and one for your job (`job_logging`). Override the job logging config to change format, handlers, and levels.
+
+<Steps>
+  <Step title="Create a custom logging config">
+    Create a file at `hydra/job_logging/custom.yaml` in your config directory:
+
+    ```yaml title="hydra/job_logging/custom.yaml"
+    version: 1
+    formatters:
+      simple:
+        format: '[%(levelname)s] - %(message)s'
+    handlers:
+      console:
+        class: logging.StreamHandler
+        formatter: simple
+        stream: ext://sys.stdout
+    root:
+      handlers: [console]
+    disable_existing_loggers: false
+    ```
+  </Step>
+  <Step title="Select it in your primary config">
+    ```yaml title="config.yaml"
+    defaults:
+      - override hydra/job_logging: custom
+    ```
+  </Step>
+  <Step title="Verify the output">
+    Default logging:
+    ```
+    [2024-01-15 10:30:00,123][__main__][INFO] - Info level message
+    ```
+
+    Custom logging:
+    ```
+    [INFO] - Info level message
+    ```
+  </Step>
+</Steps>
+
+You can also switch logging configs from the command line:
+
+```bash
+python my_app.py hydra/job_logging=default
+```
+
+## Customizing application help (`hydra.help`)
+
+The `--help` flag output is controlled by `hydra.help` configuration. You can customize the app name, header, footer, and the full template shown to users.
+
+```yaml title="hydra/help/my_app_help.yaml"
+app_name: AwesomeApp
+
+header: "== ${hydra.help.app_name} =="
+
+footer: |-
+  Powered by Hydra (https://hydra.cc)
+  Use --hydra-help to view Hydra specific help
+
+template: |-
+  ${hydra.help.header}
+
+  This is ${hydra.help.app_name}!
+  You can choose a db driver by appending
+
+  == Configuration groups ==
+  Compose your configuration from those groups (db=mysql)
+
+  $APP_CONFIG_GROUPS
+
+  == Config ==
+  This is the config generated for this run.
+  You can override everything, for example:
+  python my_app.py db.user=foo db.pass=bar
+  -------
+  $CONFIG
+  -------
+
+  ${hydra.help.footer}
+```
+
+Available template variables:
+
+| Variable | Description |
+|---|---|
+| `$APP_CONFIG_GROUPS` | All config groups not under `hydra/` |
+| `$HYDRA_CONFIG_GROUPS` | Hydra's own config groups |
+| `$CONFIG` | The generated config for this run |
+| `$FLAGS_HELP` | Basic Hydra flag descriptions |
+
+Select the custom help config in your primary config:
+
+```yaml title="config.yaml"
+defaults:
+  - override hydra/help: my_app_help
+```
+
+## Built-in OmegaConf resolvers
+
+Hydra registers the following resolvers automatically:
+
+<CardGroup cols={2}>
+  <Card title="${hydra:key}" icon="key">
+    Interpolates into the Hydra config node. Example: `${hydra:job.name}` returns the current job name.
+  </Card>
+  <Card title="${now:format}" icon="clock">
+    Formats the current time using Python's `strftime`. Example: `${now:%Y-%m-%d}` returns the current date.
+  </Card>
+  <Card title="${python_version:}" icon="code">
+    Returns the runtime Python version string. Accepts optional argument: `major`, `minor`, or `micro`.
+  </Card>
+  <Card title="OmegaConf custom resolvers" icon="puzzle">
+    Hydra supports all OmegaConf custom resolvers registered with `OmegaConf.register_new_resolver()`.
+  </Card>
+</CardGroup>
+
+```yaml title="Examples of built-in resolvers"
+job_name:  ${hydra:job.name}       # e.g. "my_app"
+timestamp: ${now:%Y-%m-%d}         # e.g. "2024-01-15"
+py_ver:    ${python_version:}      # e.g. "3.11"
+py_major:  ${python_version:major} # e.g. "3"
+```

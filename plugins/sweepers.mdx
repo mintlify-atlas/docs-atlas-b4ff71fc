@@ -1,0 +1,468 @@
+---
+title: "Hydra Sweeper Plugins: Ax, Nevergrad, Optuna"
+description: "Hydra sweeper plugins: Ax for Bayesian optimization, Nevergrad for derivative-free search, and Optuna for TPE and multi-objective hyperparameter tuning."
+---
+
+Hydra's sweeper plugins replace the default cartesian-product sweeper with intelligent search strategies for hyperparameter optimization. Each plugin implements the `Sweeper` interface and calls the active Launcher iteratively, feeding observed results back into the optimizer to guide subsequent trials. This page covers the three first-party sweeper plugins: Ax (adaptive experimentation), Nevergrad (derivative-free optimization), and Optuna (TPE-based and multi-objective optimization).
+
+<Note>
+All sweeper plugins require `--multirun` (or `-m`) to be active. The sweeper is only invoked when Hydra is running a sweep.
+</Note>
+
+---
+
+## Ax sweeper
+
+The Ax Sweeper integrates Hydra with the [Adaptive Experimentation Platform (Ax)](https://ax.dev/), which uses Bayesian optimization to efficiently explore continuous, discrete, and mixed parameter spaces.
+
+### Installation
+
+```bash
+pip install hydra-ax-sweeper --upgrade
+```
+
+### Activation
+
+<Tabs>
+  <Tab title="Command line">
+    ```bash
+    python my_app.py --multirun hydra/sweeper=ax 'x=interval(-5, 5)' 'y=interval(-5, 10)'
+    ```
+  </Tab>
+  <Tab title="Defaults list">
+    ```yaml
+    defaults:
+      - override hydra/sweeper: ax
+    ```
+  </Tab>
+</Tabs>
+
+### Configuration
+
+```bash
+python your_app.py hydra/sweeper=ax --cfg hydra -p hydra.sweeper
+```
+
+```yaml
+# @package hydra.sweeper
+_target_: hydra_plugins.hydra_ax_sweeper.ax_sweeper.AxSweeper
+max_batch_size: null
+ax_config:
+  max_trials: 10
+  early_stop:
+    minimize: true
+    max_epochs_without_improvement: 10
+    epsilon: 1.0e-05
+  experiment:
+    name: null
+    objective_name: objective
+    minimize: true
+    parameter_constraints: null
+    outcome_constraints: null
+    status_quo: null
+  client:
+    verbose_logging: false
+    random_seed: null
+  is_noisy: true
+  params: {}
+```
+
+### Defining the search space
+
+Define parameters either via command-line overrides or in a config file.
+
+<Tabs>
+  <Tab title="Command line">
+    ```bash
+    # Integer interval: sample integers in [-5, 5]
+    python banana.py -m 'banana.x=int(interval(-5, 5))' 'banana.y=interval(-5, 10.1)'
+
+    # Choice parameter
+    python banana.py -m 'banana.x=choice(1, 2, 3, 4)'
+
+    # Log-scale sampling
+    python banana.py -m 'banana.lr=tag(log, interval(1, 1000))'
+    ```
+  </Tab>
+  <Tab title="Config file">
+    ```yaml
+    # Under hydra.sweeper.ax_config.params
+    banana.x:
+      type: range
+      bounds: [-5, 5]
+
+    banana.y:
+      type: range
+      bounds: [-5.0, 10.1]
+
+    banana.z:
+      type: range
+      bounds: [1, 100]
+      log_scale: true
+    ```
+  </Tab>
+</Tabs>
+
+Supported parameter types in config:
+
+| Field | Required for | Description |
+|-------|-------------|-------------|
+| `name` | all | Parameter name (string) |
+| `type` | all | `range`, `fixed`, or `choice` |
+| `bounds` | `range` | List of two values, lower bound first |
+| `values` | `choice` | List of allowed values |
+| `value` | `fixed` | Single fixed value |
+
+### Measurement uncertainty
+
+By default, Ax treats your objective as a noisy measurement with unknown uncertainty (`is_noisy: true`). Override this if each evaluation is exact:
+
+```yaml
+hydra:
+  sweeper:
+    ax_config:
+      is_noisy: false
+```
+
+If you can estimate measurement uncertainty, return a `(value, uncertainty)` tuple from your objective function instead of a scalar.
+
+### Example output
+
+```text
+[HYDRA] AxSweeper is optimizing the following parameters:
+banana.x: range=[-5, 5]
+banana.y: range=[-5.0, 10.1]
+ax.modelbridge.dispatch_utils: Using Bayesian Optimization generation strategy: GenerationStrategy(name='Sobol+GPEI', steps=[Sobol for 5 trials, GPEI for subsequent trials]).
+[HYDRA] AxSweeper is launching 5 jobs
+[HYDRA] Launching 5 jobs locally
+[HYDRA]        #0 : banana.x=2 banana.y=-0.988
+[__main__][INFO] - Banana_Function(x=2, y=-0.988)=2488.883
+[HYDRA]        #1 : banana.x=-1 banana.y=7.701
+[__main__][INFO] - Banana_Function(x=-1, y=7.701)=4493.987
+[HYDRA]        #3 : banana.x=-1 banana.y=0.209
+[__main__][INFO] - Banana_Function(x=-1, y=0.209)=66.639
+[HYDRA] New best value: 66.639, best parameters: {'banana.x': -1, 'banana.y': 0.209}
+```
+
+---
+
+## Nevergrad sweeper
+
+The Nevergrad Sweeper integrates Hydra with [Nevergrad](https://facebookresearch.github.io/nevergrad/), a derivative-free optimization platform from Meta Research. It provides access to a large library of gradient-free algorithms — including CMA-ES, DE, PSO, and the automatic algorithm selector `NGOpt`.
+
+### Installation
+
+```bash
+pip install hydra-nevergrad-sweeper --upgrade
+```
+
+### Activation
+
+<Tabs>
+  <Tab title="Command line">
+    ```bash
+    python my_app.py --multirun hydra/sweeper=nevergrad db=mnist,cifar 'lr=tag(log, interval(0.001, 1))'
+    ```
+  </Tab>
+  <Tab title="Defaults list">
+    ```yaml
+    defaults:
+      - override hydra/sweeper: nevergrad
+    ```
+  </Tab>
+</Tabs>
+
+### Configuration
+
+```bash
+python your_app hydra/sweeper=nevergrad --cfg hydra -p hydra.sweeper
+```
+
+```yaml
+# @package hydra.sweeper
+_target_: hydra_plugins.hydra_nevergrad_sweeper.core.NevergradSweeper
+optim:
+  optimizer: NGOpt
+  budget: 80
+  num_workers: 10
+  noisy: false
+  maximize: false
+  seed: null
+  max_failure_rate: 0.0
+parametrization:
+  db:
+  - mnist
+  - cifar
+  lr:
+    init: 0.02
+    step: 2.0
+    log: true
+  dropout:
+    lower: 0.0
+    upper: 1.0
+  batch_size:
+    lower: 4
+    upper: 16
+    integer: true
+```
+
+### Defining the search space
+
+<Tabs>
+  <Tab title="Command line overrides">
+    **Choice parameters:**
+    ```bash
+    'key=1,5'
+    'key=shuffle(range(1, 8))'
+    'key=range(1,5)'
+    # TransitionChoice (ordered)
+    'key=tag(ordered, choice(1,2,3))'
+    ```
+
+    **Scalar parameters:**
+    ```bash
+    'key=interval(1,12)'           # float interval
+    'key=int(interval(1,8))'       # integer interval
+    'key=tag(log, interval(1,12))' # log-distributed
+    ```
+  </Tab>
+  <Tab title="Config file">
+    **Choices** — use a YAML list:
+    ```yaml
+    db:
+      - mnist
+      - cifar
+    ```
+
+    **Scalars** — use a mapping with optional bounds:
+    ```yaml
+    lr:
+      init: 0.02    # optional initial value
+      lower: 0.001  # optional lower bound
+      upper: 1.0    # optional upper bound
+      log: true     # log-distributed
+      step: 2.0     # multiplicative step (log mode)
+
+    batch_size:
+      lower: 4
+      upper: 16
+      integer: true
+    ```
+  </Tab>
+</Tabs>
+
+<Tip>
+Unbounded scalars (no `upper` or `lower` bounds) can only be defined through a config file — they cannot be expressed as command-line overrides.
+</Tip>
+
+### Example output
+
+```text
+[2020-10-08 20:13:53,592][HYDRA] NevergradSweeper(optimizer=NGOpt, budget=100, num_workers=10) minimization
+[2020-10-08 20:13:53,593][HYDRA] Sweep output dir: multirun/2020-10-08/20-13-53
+[2020-10-08 20:13:55,023][HYDRA] Launching 10 jobs locally
+[2020-10-08 20:13:55,023][HYDRA]        #0 : db=mnist lr=0.032 dropout=0.5 batch_size=16
+[__main__][INFO] - dummy_training(dropout=0.500, lr=0.032, db=mnist, batch_size=16) = 13.258
+[2020-10-08 20:13:55,218][HYDRA]        #1 : db=cifar lr=0.018 dropout=0.506 batch_size=4
+[__main__][INFO] - dummy_training(dropout=0.506, lr=0.018, db=cifar, batch_size=4) = 0.278
+...
+[HYDRA] Best parameters: db=cifar lr=0.11961 dropout=0.37285 batch_size=4
+```
+
+An `optimization_results.yaml` file is written to your sweep directory:
+
+```yaml
+best_evaluated_result: 0.381
+best_evaluated_params:
+  batch_size: 4
+  db: mnist
+  dropout: 0.381
+  lr: 0.094
+name: nevergrad
+```
+
+---
+
+## Optuna sweeper
+
+The Optuna Sweeper integrates Hydra with [Optuna](https://optuna.org), a hyperparameter optimization framework built around the Tree-structured Parzen Estimator (TPE) and a flexible sampler API. It supports single-objective optimization, multi-objective (Pareto front) optimization, and custom search spaces via a hook API.
+
+### Installation
+
+```bash
+pip install hydra-core --upgrade
+pip install hydra-optuna-sweeper --upgrade
+```
+
+### Activation
+
+<Tabs>
+  <Tab title="Command line">
+    ```bash
+    python my_app.py --multirun hydra/sweeper=optuna 'x=interval(-5.0, 5.0)' 'y=interval(0, 10)'
+    ```
+  </Tab>
+  <Tab title="Defaults list">
+    ```yaml
+    defaults:
+      - override hydra/sweeper: optuna
+    ```
+  </Tab>
+</Tabs>
+
+### Configuration
+
+```bash
+python example/sphere.py hydra/sweeper=optuna --cfg hydra -p hydra.sweeper
+```
+
+```yaml
+# @package hydra.sweeper
+_target_: hydra_plugins.hydra_optuna_sweeper.optuna_sweeper.OptunaSweeper
+sampler:
+  _target_: optuna.samplers.TPESampler
+  seed: 123
+  consider_prior: true
+  prior_weight: 1.0
+  consider_magic_clip: true
+  consider_endpoints: false
+  n_startup_trials: 10
+  n_ei_candidates: 24
+  multivariate: false
+  warn_independent_sampling: true
+direction: minimize
+storage: null
+study_name: sphere
+n_trials: 20
+n_jobs: 1
+max_failure_rate: 0.0
+params:
+  x: range(-5.5, 5.5, step=0.5)
+  y: choice(-5, 0, 5)
+```
+
+Change the sampler by overriding `hydra/sweeper/sampler`:
+
+```bash
+python my_app.py --multirun hydra/sweeper=optuna hydra/sweeper/sampler=grid
+```
+
+### Defining the search space
+
+Override syntax maps directly to Optuna distributions:
+
+| Override syntax | Optuna distribution |
+|----------------|---------------------|
+| `interval(a, b)` | `UniformDistribution` |
+| `int(interval(a, b))` | `IntUniformDistribution` |
+| `tag(log, interval(a, b))` | `LogUniformDistribution` |
+| `range(a, b)` | `IntUniformDistribution` |
+| `shuffle(range(a, b))` | `CategoricalDistribution` |
+| `range(a, b, step=f)` with float | `DiscreteUniformDistribution` |
+| `choice(a, b, c)` | `CategoricalDistribution` |
+
+The same syntax works in config files under `hydra.sweeper.params`:
+
+```yaml
+hydra:
+  sweeper:
+    params:
+      x: range(-5.5, 5.5, step=0.5)
+      y: choice(-5, 0, 5)
+```
+
+### Example: single-objective optimization
+
+```bash
+python example/sphere.py --multirun
+```
+
+```text
+[HYDRA] Study name: sphere
+[HYDRA] Storage: None
+[HYDRA] Sampler: TPESampler
+[HYDRA] Directions: ['minimize']
+[HYDRA] Launching 1 jobs locally
+[HYDRA]        #0 : x=-3 y=1.686
+[HYDRA] Launching 1 jobs locally
+[HYDRA]        #1 : x=1 y=5.238
+...
+[HYDRA] Best parameters: {'x': 0, 'y': 1.093}
+[HYDRA] Best value: 1.194
+```
+
+An `optimization_results.yaml` file is written to the sweep output directory:
+
+```yaml
+name: optuna
+best_params:
+  x: 0.0
+  'y': 0
+best_value: 0.0
+```
+
+### Example: multi-objective optimization
+
+For problems with trade-offs between two objectives, configure `direction` as a list and use the `NSGAIISampler`:
+
+```yaml
+hydra:
+  sweeper:
+    sampler:
+      _target_: optuna.samplers.NSGAIISampler
+      seed: 123
+      population_size: 50
+    direction:
+      - minimize
+      - minimize
+    study_name: multi-objective
+    n_trials: 20
+    params:
+      x: range(0, 5, step=0.5)
+      y: range(0, 3, step=0.5)
+```
+
+```bash
+python example/multi-objective.py --multirun
+```
+
+Optuna finds the [Pareto-optimal front](https://en.wikipedia.org/wiki/Pareto_efficiency) — the set of solutions where no objective can be improved without worsening another.
+
+### Custom search spaces
+
+For parameters that depend on other parameters or require Optuna's native trial API, define a `custom_search_space` hook:
+
+```python
+# my_app.py
+from omegaconf import DictConfig
+from optuna.trial import Trial
+
+def configure(cfg: DictConfig, trial: Trial) -> None:
+    x_value = trial.params["x"]
+    trial.suggest_float(
+        "z",
+        x_value - cfg.max_z_difference_from_x,
+        x_value + cfg.max_z_difference_from_x,
+    )
+    trial.suggest_float("+w", 0.0, 1.0)  # +w adds a new parameter
+```
+
+Reference the function in your config:
+
+```yaml
+hydra:
+  sweeper:
+    custom_search_space: my_app.configure
+    params:
+      x: range(-5.5, 5.5, 0.5)
+      y: choice(-5, 0, 5)
+```
+
+<Warning>
+The `custom_search_space` API is experimental and subject to change. Parameters with a fixed value from command-line overrides cannot be re-suggested in the custom hook; use `trial.user_attrs` to inspect fixed parameters.
+</Warning>
+
+Trial configuration is applied in this order:
+1. Parameters from `hydra.sweeper.params`
+2. Command-line overrides
+3. Parameters from `custom_search_space`

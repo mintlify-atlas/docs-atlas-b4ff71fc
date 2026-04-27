@@ -1,0 +1,671 @@
+---
+title: "Hydra Python API: decorators, compose, instantiate"
+description: "Complete Python API reference for Hydra: @hydra.main, compose, initialize, instantiate, ConfigStore, GlobalHydra, utilities, exceptions, and types."
+---
+
+Hydra's Python API exposes two distinct layers: the application layer (`@hydra.main`, `compose`, `initialize*`) for running and testing Hydra applications, and the utility layer (`instantiate`, `get_class`, `get_method`, `get_object`) for working with config-driven object construction at runtime. This page documents every public symbol exported from the `hydra` package, including their full signatures, parameter descriptions, and representative code examples.
+
+<CardGroup cols={2}>
+  <Card title="Application API" icon="play" href="#hydramain">
+    `@hydra.main`, `compose`, `initialize`, `initialize_config_module`, `initialize_config_dir`
+  </Card>
+  <Card title="Instantiation API" icon="cube" href="#instantiate">
+    `instantiate`, `call`, `ConvertMode`
+  </Card>
+  <Card title="Utilities" icon="wrench" href="#get_class">
+    `get_class`, `get_method`, `get_object`, `get_original_cwd`, `to_absolute_path`
+  </Card>
+  <Card title="Config & Errors" icon="database" href="#configstore">
+    `ConfigStore`, `GlobalHydra`, `MissingConfigException`, `TaskFunction`
+  </Card>
+</CardGroup>
+
+---
+
+## `@hydra.main`
+
+The primary decorator for Hydra applications. Wraps your task function and wires up config loading, logging, output directory management, and the command-line interface.
+
+```python
+def main(
+    config_path: Optional[str] = _UNSPECIFIED_,
+    config_name: Optional[str] = None,
+    version_base: Optional[str] = _UNSPECIFIED_,
+) -> Callable[[TaskFunction], Any]
+```
+
+### Parameters
+
+<ParamField path="config_path" type="Optional[str]">
+  Path to the directory containing config files. Relative paths are interpreted relative to the Python file that declares `@hydra.main()`. Use the `pkg://` prefix to reference a Python package. Pass `None` to skip adding any directory to the search path (recommended for apps that use only Structured Configs).
+
+  Default behavior varies by `version_base`:
+  - `version_base >= "1.2"` or `version_base=None`: defaults to `None`
+  - older `version_base`: defaults to `"."` (the application directory, deprecated)
+</ParamField>
+
+<ParamField path="config_name" type="Optional[str]">
+  The filename of the primary config without the `.yaml` extension. If `None`, Hydra starts with an empty config and you must compose everything via the Defaults List or overrides.
+</ParamField>
+
+<ParamField path="version_base" type="Optional[str]">
+  Controls which version's default behaviours to use. See the [version_base section](#version_base) and [upgrade guide](/reference/upgrade-guide) for details.
+
+  - `None` — use current version defaults (recommended for new projects)
+  - `"1.1"` — use Hydra 1.1 defaults
+  - `"1.2"` — use Hydra 1.2 defaults
+  - Not specified — use 1.1 defaults and emit a deprecation warning
+</ParamField>
+
+### Usage
+
+```python
+import hydra
+from omegaconf import DictConfig
+
+
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def my_app(cfg: DictConfig) -> None:
+    print(cfg.db.host)
+
+
+if __name__ == "__main__":
+    my_app()
+```
+
+<Note>
+  The decorated function receives a fully composed `DictConfig` as its only argument. You can pass a `DictConfig` directly to the function to bypass Hydra (useful for testing):
+
+  ```python
+  from omegaconf import OmegaConf
+  my_app(OmegaConf.create({"db": {"host": "localhost"}}))
+  ```
+</Note>
+
+---
+
+## `compose`
+
+Composes a config outside of a running Hydra app. Must be called after one of the `initialize*` functions has been invoked, or from within a `@hydra.main`-decorated context.
+
+```python
+def compose(
+    config_name: Optional[str] = None,
+    overrides: Optional[List[str]] = None,
+    return_hydra_config: bool = False,
+) -> DictConfig
+```
+
+### Parameters
+
+<ParamField path="config_name" type="Optional[str]">
+  The name of the primary config to compose (filename without `.yaml`). If `None`, starts from an empty config.
+</ParamField>
+
+<ParamField path="overrides" type="Optional[List[str]]">
+  A list of override strings using the same syntax as the command line. Each element is a string like `"db=mysql"` or `"+foo.bar=10"`.
+</ParamField>
+
+<ParamField path="return_hydra_config" type="bool" default="false">
+  When `True`, the returned `DictConfig` contains the `hydra` node in addition to the application config. Useful for inspecting Hydra's internal state in tests.
+</ParamField>
+
+### Returns
+
+A `DictConfig` representing the fully composed configuration.
+
+### Usage
+
+```python
+from hydra import compose, initialize
+
+with initialize(config_path="conf", version_base=None):
+    cfg = compose(config_name="config", overrides=["db=postgresql", "db.port=5433"])
+    print(cfg.db.host)
+```
+
+<Tip>
+  `compose` is the preferred way to build configs in unit tests. Pair it with the `initialize` context manager so GlobalHydra state is cleaned up automatically.
+</Tip>
+
+---
+
+## `initialize`
+
+Context manager and callable that initialises Hydra with a relative config path. Automatically detects the calling context (script, module, unit test, or Jupyter notebook).
+
+```python
+class initialize:
+    def __init__(
+        self,
+        config_path: Optional[str] = _UNSPECIFIED_,
+        job_name: Optional[str] = None,
+        caller_stack_depth: int = 1,
+        version_base: Optional[str] = _UNSPECIFIED_,
+    ) -> None
+```
+
+### Parameters
+
+<ParamField path="config_path" type="Optional[str]">
+  Config path **relative to the parent of the caller**. Must not be an absolute path (use `initialize_config_dir` for absolute paths). Pass `None` to add no directory to the search path.
+</ParamField>
+
+<ParamField path="job_name" type="Optional[str]">
+  Value for `hydra.job.name`. Automatically detected from the calling file or module if not specified.
+</ParamField>
+
+<ParamField path="caller_stack_depth" type="int" default="1">
+  Stack depth of the caller. The default of `1` refers to the direct caller. Increase this if you are wrapping `initialize` in a helper function.
+</ParamField>
+
+<ParamField path="version_base" type="Optional[str]">
+  Same semantics as in `@hydra.main`.
+</ParamField>
+
+### Usage
+
+<CodeGroup>
+
+```python As a context manager
+from hydra import compose, initialize
+
+with initialize(config_path="../conf", version_base=None):
+    cfg = compose(config_name="config", overrides=["db=mysql"])
+    assert cfg.db.driver == "mysql"
+# GlobalHydra is cleared automatically on exit
+```
+
+```python As a plain initialiser
+from hydra import compose, initialize
+from hydra.core.global_hydra import GlobalHydra
+
+initialize(config_path="../conf", version_base=None)
+try:
+    cfg = compose(config_name="config")
+    print(cfg)
+finally:
+    GlobalHydra.instance().clear()
+```
+
+</CodeGroup>
+
+---
+
+## `initialize_config_module`
+
+Initialises Hydra using a Python module as the config source. The module must be importable (it needs an `__init__.py` at its top level).
+
+```python
+class initialize_config_module:
+    def __init__(
+        self,
+        config_module: str,
+        job_name: str = "app",
+        version_base: Optional[str] = _UNSPECIFIED_,
+    )
+```
+
+### Parameters
+
+<ParamField path="config_module" type="str" required>
+  Absolute dotted module name, for example `"my_package.conf"`. The module must be importable.
+</ParamField>
+
+<ParamField path="job_name" type="str" default='"app"'>
+  Value for `hydra.job.name`.
+</ParamField>
+
+<ParamField path="version_base" type="Optional[str]">
+  Same semantics as in `@hydra.main`.
+</ParamField>
+
+### Usage
+
+```python
+from hydra import compose, initialize_config_module
+
+with initialize_config_module(config_module="my_app.conf", version_base=None):
+    cfg = compose(config_name="config")
+```
+
+---
+
+## `initialize_config_dir`
+
+Initialises Hydra using an **absolute** file-system path as the config directory. Use this when the config directory location is only known at runtime (e.g. determined by an environment variable).
+
+```python
+class initialize_config_dir:
+    def __init__(
+        self,
+        config_dir: str,
+        job_name: str = "app",
+        version_base: Optional[str] = _UNSPECIFIED_,
+    ) -> None
+```
+
+### Parameters
+
+<ParamField path="config_dir" type="str" required>
+  Absolute file-system path to the config directory. Relative paths raise a `HydraException`.
+</ParamField>
+
+<ParamField path="job_name" type="str" default='"app"'>
+  Value for `hydra.job.name`.
+</ParamField>
+
+<ParamField path="version_base" type="Optional[str]">
+  Same semantics as in `@hydra.main`.
+</ParamField>
+
+### Usage
+
+```python
+import os
+from hydra import compose, initialize_config_dir
+
+config_dir = os.path.abspath("conf")
+with initialize_config_dir(config_dir=config_dir, version_base=None):
+    cfg = compose(config_name="config")
+```
+
+---
+
+## `instantiate`
+
+Constructs objects described by a config node that contains a `_target_` key. The `_target_` value is a fully-qualified dotted Python name (class or callable). `call` is an alias for `instantiate`.
+
+```python
+def instantiate(
+    config: Any,
+    *args: Any,
+    **kwargs: Any,
+) -> Any
+```
+
+### Parameters
+
+<ParamField path="config" type="Any" required>
+  A `DictConfig`, `ListConfig`, dataclass instance, plain dict, or plain list describing what to instantiate. For dict-like configs, the special `_target_` key must contain the dotted name of the class or callable to invoke.
+</ParamField>
+
+<ParamField path="*args" type="Any">
+  Positional arguments forwarded to the target callable, appended after any positional arguments in `_args_`.
+</ParamField>
+
+<ParamField path="**kwargs" type="Any">
+  Keyword arguments that override or extend parameters in the config node. Keyword arguments not present in the config are passed through directly to the target.
+</ParamField>
+
+### Special config keys
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `_target_` | `str` | required | Dotted path to the class or callable to instantiate. |
+| `_args_` | list | `[]` | Positional arguments to pass to the target. |
+| `_recursive_` | `bool` | `True` | Recursively instantiate nested configs that have `_target_`. |
+| `_convert_` | `str` | `"none"` | Conversion mode for OmegaConf objects (see `ConvertMode`). |
+| `_partial_` | `bool` | `False` | Return a `functools.partial` instead of calling the target. |
+
+### Returns
+
+The return value of calling `_target_` with the provided arguments, or a `functools.partial` if `_partial_=True`.
+
+### Usage
+
+<CodeGroup>
+
+```python Basic instantiation
+from hydra.utils import instantiate
+from omegaconf import OmegaConf
+
+cfg = OmegaConf.create({
+    "_target_": "torch.optim.Adam",
+    "lr": 1e-3,
+    "weight_decay": 1e-5,
+})
+optimizer = instantiate(cfg, params=model.parameters())
+```
+
+```python With a dataclass config
+from dataclasses import dataclass
+from hydra.utils import instantiate
+
+
+@dataclass
+class DBConfig:
+    _target_: str = "my_app.MySQLConnection"
+    host: str = "localhost"
+    port: int = 3306
+
+
+db = instantiate(DBConfig())
+```
+
+```python Partial instantiation
+from hydra.utils import instantiate
+from omegaconf import OmegaConf
+
+cfg = OmegaConf.create({
+    "_target_": "torch.optim.Adam",
+    "_partial_": True,
+    "lr": 1e-3,
+})
+optimizer_factory = instantiate(cfg)
+optimizer = optimizer_factory(params=model.parameters())
+```
+
+```yaml Config YAML
+# conf/optimizer.yaml
+_target_: torch.optim.Adam
+lr: 1e-3
+betas: [0.9, 0.999]
+```
+
+</CodeGroup>
+
+### `ConvertMode`
+
+Controls how nested OmegaConf config nodes are converted before being passed to the target.
+
+| Value | Constant | Description |
+|-------|----------|-------------|
+| `"none"` | `ConvertMode.NONE` | Nested nodes are passed as `DictConfig`/`ListConfig` (default). |
+| `"partial"` | `ConvertMode.PARTIAL` | Convert to native `dict`/`list`, except Structured Configs which remain as `DictConfig`. |
+| `"object"` | `ConvertMode.OBJECT` | Like `partial`, but Structured Configs are converted to dataclass/attr instances via `OmegaConf.to_object`. |
+| `"all"` | `ConvertMode.ALL` | Convert everything — including Structured Configs — to plain Python containers. |
+
+```python
+from hydra.utils import instantiate
+from hydra.types import ConvertMode
+
+obj = instantiate(cfg, _convert_=ConvertMode.ALL)
+# or equivalently:
+obj = instantiate(cfg, _convert_="all")
+```
+
+---
+
+## `get_class`
+
+Resolves a dotted path string to a Python class. Raises `ValueError` if the path resolves to something that is not a class.
+
+```python
+def get_class(path: str) -> type
+```
+
+```python
+from hydra.utils import get_class
+
+cls = get_class("torch.nn.Linear")
+layer = cls(in_features=128, out_features=64)
+```
+
+---
+
+## `get_method`
+
+Resolves a dotted path string to a callable. Raises `ValueError` if the resolved object is not callable. `get_static_method` is an alias.
+
+```python
+def get_method(path: str) -> Callable[..., Any]
+```
+
+```python
+from hydra.utils import get_method
+
+fn = get_method("my_module.my_function")
+result = fn(arg1, arg2)
+```
+
+---
+
+## `get_object`
+
+Resolves a dotted path string to any Python object without type checking.
+
+```python
+def get_object(path: str) -> Any
+```
+
+```python
+from hydra.utils import get_object
+
+registry = get_object("my_package.MODEL_REGISTRY")
+```
+
+---
+
+## `get_original_cwd`
+
+Returns the original working directory from which the Hydra application was launched. This differs from `os.getcwd()` inside a job because Hydra changes the working directory to the job's output directory when `hydra.job.chdir=True`.
+
+```python
+def get_original_cwd() -> str
+```
+
+```python
+from hydra.utils import get_original_cwd
+import os
+
+original = get_original_cwd()
+data_path = os.path.join(original, "data", "train.csv")
+```
+
+<Warning>
+  `get_original_cwd()` raises `ValueError` if called before Hydra is initialised. Only call it from within a `@hydra.main`-decorated function or after `initialize`.
+</Warning>
+
+---
+
+## `to_absolute_path`
+
+Converts a path to an absolute path. Relative paths are interpreted relative to the **original** working directory (not the job's output directory), making this safe to use even when `hydra.job.chdir=True`.
+
+```python
+def to_absolute_path(path: str) -> str
+```
+
+```python
+from hydra.utils import to_absolute_path
+
+# If launched from /home/user/project:
+abs_path = to_absolute_path("data/train.csv")
+# Returns /home/user/project/data/train.csv
+```
+
+---
+
+## `ConfigStore`
+
+A singleton in-memory registry for Structured Configs. Use `ConfigStore` to register dataclass or attrs configs as named nodes that Hydra can load and compose, without requiring them to exist as files on disk.
+
+```python
+class ConfigStore(metaclass=Singleton):
+    @staticmethod
+    def instance() -> "ConfigStore": ...
+
+    def store(
+        self,
+        name: str,
+        node: Any,
+        group: Optional[str] = None,
+        package: Optional[str] = None,
+        provider: Optional[str] = None,
+    ) -> None: ...
+```
+
+### `store` parameters
+
+<ParamField path="name" type="str" required>
+  The config name. Used as the filename (`.yaml` extension is appended automatically if absent). This is the name you reference in the Defaults List or on the command line.
+</ParamField>
+
+<ParamField path="node" type="Any" required>
+  The config node. Accepts a `DictConfig`, `ListConfig`, dataclass class or instance, attrs class or instance, plain dict, or plain list.
+</ParamField>
+
+<ParamField path="group" type="Optional[str]">
+  Config group path. Use `/` to separate sub-groups, e.g. `"hydra/launcher"`. If `None`, the config is stored at the top level.
+</ParamField>
+
+<ParamField path="package" type="Optional[str]">
+  The package (parent hierarchy) for the config node. Use `.` to separate levels, e.g. `"foo.bar.baz"`. If `None`, defaults to the config group name.
+</ParamField>
+
+<ParamField path="provider" type="Optional[str]">
+  An optional name identifying the module or application that provides this config. Helps with debugging when multiple providers register configs.
+</ParamField>
+
+### Usage
+
+```python
+from dataclasses import dataclass, field
+from typing import List, Any
+from hydra.core.config_store import ConfigStore
+
+
+@dataclass
+class DBConfig:
+    driver: str = "mysql"
+    host: str = "localhost"
+    port: int = 3306
+
+
+@dataclass
+class AppConfig:
+    db: DBConfig = field(default_factory=DBConfig)
+    debug: bool = False
+
+
+cs = ConfigStore.instance()
+cs.store(name="base_config", node=AppConfig)
+cs.store(group="db", name="mysql", node=DBConfig)
+cs.store(group="db", name="postgresql", node=DBConfig(driver="postgresql", port=5432))
+```
+
+---
+
+## `GlobalHydra`
+
+A singleton that holds Hydra's global state. Normally managed automatically by `@hydra.main` and the `initialize*` context managers. You only interact with it directly when you need to check or reset the initialisation state — most commonly in unit tests.
+
+```python
+class GlobalHydra(metaclass=Singleton):
+    @staticmethod
+    def instance() -> "GlobalHydra": ...
+
+    def is_initialized(self) -> bool: ...
+    def clear(self) -> None: ...
+    def config_loader(self) -> "ConfigLoader": ...
+```
+
+### Methods
+
+<ParamField path="GlobalHydra.instance()" type="staticmethod">
+  Returns the singleton `GlobalHydra` instance.
+</ParamField>
+
+<ParamField path="is_initialized()" type="method">
+  Returns `True` if Hydra has been initialised (i.e. `@hydra.main` is active or one of the `initialize*` functions has been called).
+</ParamField>
+
+<ParamField path="clear()" type="method">
+  Resets Hydra's global state. Call this in test teardown to ensure a clean environment for the next test.
+</ParamField>
+
+### Usage in tests
+
+```python
+import pytest
+from hydra import initialize, compose
+from hydra.core.global_hydra import GlobalHydra
+
+
+@pytest.fixture(autouse=True)
+def reset_hydra():
+    yield
+    GlobalHydra.instance().clear()
+
+
+def test_my_config():
+    with initialize(config_path="../conf", version_base=None):
+        cfg = compose(config_name="config", overrides=["db=mysql"])
+        assert cfg.db.driver == "mysql"
+```
+
+---
+
+## Exceptions
+
+### `MissingConfigException`
+
+Raised when a required config file cannot be found on the search path. Inherits from both `IOError` and `ConfigCompositionException`.
+
+```python
+class MissingConfigException(IOError, ConfigCompositionException):
+    def __init__(
+        self,
+        message: str,
+        missing_cfg_file: Optional[str] = None,
+        options: Optional[Sequence[str]] = None,
+    ) -> None
+```
+
+<ResponseField name="missing_cfg_file" type="Optional[str]">
+  The path of the config file that could not be found.
+</ResponseField>
+
+<ResponseField name="options" type="Optional[Sequence[str]]">
+  A list of available config options that could be used instead, shown in the error message to help the user correct the override.
+</ResponseField>
+
+### Other exceptions
+
+| Exception | Description |
+|-----------|-------------|
+| `HydraException` | Base class for all Hydra exceptions. |
+| `ConfigCompositionException` | Raised for errors during config composition. |
+| `InstantiationException` | Raised when `instantiate` fails to construct an object. |
+| `OverrideParseException` | Raised when an override string cannot be parsed. Includes the offending override string in `.override` and a description in `.message`. |
+| `SearchPathException` | Raised for errors in the config search path. |
+| `HydraDeprecationError` | Raised when deprecated functionality is used with a version that no longer supports it. |
+
+---
+
+## `TaskFunction` type
+
+A type alias for the callable passed to `@hydra.main`. Defined as:
+
+```python
+TaskFunction = Callable[[Any], Any]
+```
+
+The `Any` parameter is in practice a `DictConfig`, but using `Any` avoids a hard OmegaConf dependency at the type-checking level.
+
+```python
+from hydra.types import TaskFunction
+from omegaconf import DictConfig
+
+
+def my_task(cfg: DictConfig) -> None:
+    print(cfg)
+
+task: TaskFunction = my_task
+```
+
+---
+
+## `version_base`
+
+The `version_base` parameter available on `@hydra.main`, `initialize`, `initialize_config_module`, and `initialize_config_dir` controls which version's default behaviors are active:
+
+| Value | Behavior |
+|-------|----------|
+| Not specified | Uses Hydra 1.1 defaults; emits a deprecation warning |
+| `None` | Uses current Hydra version defaults (recommended for new code) |
+| `"1.1"` | Explicit Hydra 1.1 defaults: `config_path="."`, `job.chdir=True` |
+| `"1.2"` | Explicit Hydra 1.2 defaults: `config_path=None`, `job.chdir=False` |
+
+See the [upgrade guide](/reference/upgrade-guide) for a full explanation of what changes between versions.

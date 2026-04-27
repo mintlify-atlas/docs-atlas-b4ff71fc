@@ -1,0 +1,455 @@
+---
+title: "Upgrading Hydra: migration guide from 0.11 to 1.2"
+description: "Step-by-step upgrade instructions for Hydra across all major versions: 0.11→1.0, 1.0→1.1, 1.1→1.2, and the version_base compatibility parameter."
+---
+
+Hydra's versioning uses two-digit major releases (1.0, 1.1, 1.2). Each major release may carry breaking changes, but Hydra aims to make upgrades incremental and predictable by issuing runtime deprecation warnings that point you to the exact changes needed. Starting with Hydra 1.2, the `version_base` parameter gives you explicit control over which version's default behaviors are active, further reducing upgrade risk.
+
+<Note>
+  **Upgrade rule:** always upgrade one major version at a time, and always upgrade to the latest patch release first. For example, to move from 1.0 to 1.2: upgrade to the latest 1.0.x, address all warnings, then upgrade to 1.1.x, address all warnings, then upgrade to 1.2.x.
+</Note>
+
+## Upgrade strategy
+
+<Steps>
+  <Step title="Upgrade to the latest patch version">
+    Before moving to the next major version, install the latest patch release of your current major version. Patch releases contain only bug fixes and the warnings you need to address before upgrading.
+
+    ```bash
+    pip install "hydra-core==1.0.*"   # get latest 1.0.x before moving to 1.1
+    ```
+  </Step>
+  <Step title="Run your application and address all warnings">
+    Hydra emits `UserWarning` messages for all deprecated patterns with direct links to the relevant upgrade page. Address every warning before moving to the next major version — warnings in one version become errors in the next.
+
+    ```bash
+    python my_app.py 2>&1 | grep -i warning
+    ```
+  </Step>
+  <Step title="Do not skip major versions">
+    Skipping a major version (e.g. going directly from 1.0 to 1.2) means you bypass the intermediate warnings and may face hard errors with no migration path shown.
+  </Step>
+  <Step title="Validate your configs">
+    After each upgrade, compare the output of `python my_app.py --cfg job` before and after to confirm your composed configuration is unchanged.
+  </Step>
+</Steps>
+
+---
+
+## 0.11 → 1.0
+
+### `config_path` split into `config_path` + `config_name`
+
+In Hydra 0.11, `config_path` served double duty: it was both the search-path directory and the config filename. Hydra 1.0 separates these into two parameters. The `.yaml` extension is no longer required in `config_name`.
+
+<CodeGroup>
+
+```python Hydra 0.11
+@hydra.main(config_path="config.yaml")
+def my_app(cfg):
+    ...
+
+@hydra.main(config_path="conf/config.yaml")
+def my_app(cfg):
+    ...
+```
+
+```python Hydra 1.0
+@hydra.main(config_name="config")
+def my_app(cfg):
+    ...
+
+@hydra.main(config_path="conf", config_name="config")
+def my_app(cfg):
+    ...
+```
+
+</CodeGroup>
+
+### Object instantiation: `class`/`params` → `_target_`
+
+Hydra 1.0 removes the `class` + `params` nesting structure for object instantiation and replaces it with `_target_` at the same level as the constructor arguments. This eliminates one level of nesting from command-line and config overrides.
+
+<CodeGroup>
+
+```yaml Hydra 0.11
+class: my_app.MySQLConnection
+params:
+  host: localhost
+  user: root
+  password: 1234
+```
+
+```yaml Hydra 1.0
+_target_: my_app.MySQLConnection
+host: localhost
+user: root
+password: 1234
+```
+
+</CodeGroup>
+
+The same change applies to Hydra plugin configurations. A sweeper override that previously referenced `.params.` no longer needs that nesting:
+
+<CodeGroup>
+
+```bash Hydra 0.11 sweeper override
+hydra.sweeper.params.max_batch_size=10
+```
+
+```bash Hydra 1.0 sweeper override
+hydra.sweeper.max_batch_size=10
+```
+
+</CodeGroup>
+
+### Adding `@package` directives
+
+Hydra 1.0 introduces the concept of a config `package` — the common parent path of all nodes in a config file. In 0.11 the implicit default was `_global_` (the root). In Hydra 1.1 the default becomes `_group_` (derived from the config group name). Hydra 1.0 maintains the old implicit default but warns for every config group file that lacks a `@package` directive.
+
+Add an explicit `@package` now so your configs do not break when you move to 1.1:
+
+**Case 1 — config group file where the content lives under the group name:**
+
+<CodeGroup>
+
+```yaml db/mysql.yaml (0.11, no package)
+db:
+  driver: mysql
+  host: localhost
+  port: 3306
+```
+
+```yaml db/mysql.yaml (1.0, @package _group_)
+# @package _group_
+driver: mysql
+host: localhost
+port: 3306
+```
+
+</CodeGroup>
+
+**Case 2 — config file with content at the global root:**
+
+```yaml env/prod.yaml
+# @package _global_
+db:
+  driver: mysql
+  host: 10.0.0.11
+  port: 3306
+
+webserver:
+  host: 10.0.0.11
+  port: 443
+```
+
+### Strict mode deprecated
+
+The `strict=True/False` flag on `@hydra.main()` is deprecated in 1.0 and removed in 1.1. It previously controlled two behaviors:
+
+- **Command-line error detection** — prevented overriding keys that did not exist in the config.
+- **Runtime access error detection** — prevented accessing config keys that did not exist.
+
+Both behaviors are now always on (Hydra sets the OmegaConf `struct` flag). If you previously relied on `strict=False` to add new command-line keys, use the `+` prefix override instead:
+
+```bash
+# Instead of strict=False + db.host=localhost:
+python my_app.py +db.host=localhost
+```
+
+If you need to add keys to the config at runtime, use `OmegaConf.open_dict` or `OmegaConf.set_struct(cfg, False)`:
+
+```python
+from omegaconf import open_dict
+
+with open_dict(cfg):
+    cfg.new_key = "value"
+
+# Or to check for key existence without exceptions:
+if "host" not in cfg:
+    ...
+if not hasattr(cfg, "host"):
+    ...
+```
+
+---
+
+## 1.0 → 1.1
+
+### `config_path` default changed
+
+Prior to 1.1, omitting `config_path` from `@hydra.main()` or `initialize()` defaulted to the directory containing the Python application file (`.`). This caused two problems: sibling directories were picked up as config groups, and `--help` was slow because Hydra scanned the entire app directory.
+
+Hydra 1.1 issues a warning if `config_path` is not specified. Choose one of the following options:
+
+<Tabs>
+  <Tab title="Dedicated config dir (recommended)">
+    ```python
+    # Applications with config files in a dedicated directory
+    @hydra.main(config_path="conf", config_name="config", version_base="1.1")
+    def my_app(cfg):
+        ...
+    ```
+  </Tab>
+  <Tab title="No config dir">
+    ```python
+    # Applications using only Structured Configs
+    @hydra.main(config_path=None, config_name="config", version_base="1.1")
+    def my_app(cfg):
+        ...
+    ```
+  </Tab>
+  <Tab title="Application directory (not recommended)">
+    ```python
+    # Preserves the 1.0 behavior — not recommended due to side effects
+    @hydra.main(config_path=".", config_name="config", version_base="1.1")
+    def my_app(cfg):
+        ...
+    ```
+  </Tab>
+</Tabs>
+
+### Default composition order changed
+
+In Hydra 1.0, configs from the Defaults List **overrode** values in the primary config. In Hydra 1.1, the primary config **overrides** values from the Defaults List. This is the more intuitive direction — the primary config is "more specific" and should win.
+
+<CodeGroup>
+
+```yaml config.yaml
+defaults:
+  - foo: bar
+
+foo:
+  x: 10
+```
+
+```yaml foo/bar.yaml
+# @package _group_
+x: 20
+```
+
+</CodeGroup>
+
+| Version | Result of `foo.x` | Reason |
+|---------|-------------------|--------|
+| Hydra 1.0 | `20` | `foo/bar.yaml` overrides `config.yaml` |
+| Hydra 1.1 | `10` | `config.yaml` overrides `foo/bar.yaml` |
+
+To make the composition order explicit and suppress the warning, add `_self_` to the Defaults List:
+
+```yaml
+defaults:
+  - foo: bar
+  - _self_      # config.yaml values win (1.1 default)
+```
+
+```yaml
+defaults:
+  - _self_      # config.yaml values win — same as 1.0 behavior
+  - foo: bar
+```
+
+### Package header changes
+
+Hydra 1.1 completes the transition started in 1.0:
+
+- If no `@package` header is present, the default package is now `_group_` (the config group name). The `# @package _group_` header is no longer needed and should be removed.
+- `_group_` and `_name_` tokens in package headers are deprecated. Replace them with literal package paths.
+
+<CodeGroup>
+
+```yaml db/mysql.yaml in Hydra 1.0
+# @package _group_
+host: localhost
+```
+
+```yaml db/mysql.yaml in Hydra 1.1
+host: localhost
+```
+
+</CodeGroup>
+
+```yaml
+# Before (using _group_._name_ token):
+# @package _group_._name_
+
+# After (literal package path):
+# @package db.mysql
+```
+
+### Defaults List: Hydra config group overrides must use `override`
+
+In Hydra 1.0, overriding Hydra's own config groups (such as `hydra/launcher`) in the Defaults List worked without any special syntax. In Hydra 1.1 this requires the explicit `override` keyword.
+
+<CodeGroup>
+
+```yaml Hydra 1.0
+defaults:
+  - model: resnet50
+  - hydra/launcher: submitit
+```
+
+```yaml Hydra 1.1
+defaults:
+  - model: resnet50
+  - override hydra/launcher: submitit
+```
+
+</CodeGroup>
+
+<Warning>
+  Omitting `override` when overriding Hydra's config groups produces an error in Hydra 1.2.
+</Warning>
+
+### Automatic schema matching deprecated
+
+In Hydra 1.0, if a Structured Config in the `ConfigStore` shared the same name and group as a YAML config file, it was automatically used as that file's schema. Hydra 1.1 deprecates this implicit behavior in favor of explicit schema declaration via the Defaults List.
+
+**Migration option 1 — rename the Structured Config:**
+
+```python
+# Before: stored as group="db", name="mysql" — matched db/mysql.yaml automatically
+cs.store(group="db", name="mysql", node=MySQLConfig)
+
+# After: stored with a distinct name
+cs.store(group="db", name="base_mysql", node=MySQLConfig)
+```
+
+```yaml
+# db/mysql.yaml: explicitly declares the schema
+defaults:
+  - base_mysql   # loads the schema
+
+host: localhost
+port: 3306
+```
+
+---
+
+## 1.1 → 1.2
+
+### `version_base` parameter introduced
+
+Hydra 1.2 introduces `version_base` to `@hydra.main()`, `initialize()`, `initialize_config_module()`, and `initialize_config_dir()`. This parameter gives you explicit control over which version's defaults to apply and eliminates the need to upgrade behavior changes silently.
+
+| `version_base` value | `config_path` default | `job.chdir` default |
+|----------------------|-----------------------|----------------------|
+| Not specified | `"."` (with warning) | `True` (with warning) |
+| `"1.1"` | `"."` | `True` |
+| `"1.2"` or `None` | `None` | `False` |
+
+For new projects, use `version_base=None` to adopt current defaults:
+
+```python
+@hydra.main(config_path="conf", config_name="config", version_base=None)
+def my_app(cfg):
+    ...
+```
+
+For existing code that needs to preserve 1.1 behavior while suppressing the deprecation warning:
+
+```python
+@hydra.main(config_path="conf", config_name="config", version_base="1.1")
+def my_app(cfg):
+    ...
+```
+
+### Job working directory no longer changes by default
+
+Hydra 1.1 and earlier automatically changed the working directory to the job's output directory (`outputs/YYYY-MM-DD/HH-MM-SS/`) at the start of every run. Hydra 1.2 (with `version_base >= "1.2"` or `None`) defaults `hydra.job.chdir` to `False`.
+
+<Warning>
+  If your application reads relative file paths inside the task function, it may break if `job.chdir` changes from `True` to `False`. Audit your code for `open("data/train.csv")` style paths and replace them with `hydra.utils.to_absolute_path("data/train.csv")`.
+</Warning>
+
+To preserve the old behavior explicitly:
+
+```bash
+python my_app.py hydra.job.chdir=True
+```
+
+Or set it permanently in your config:
+
+```yaml
+# conf/config.yaml
+hydra:
+  job:
+    chdir: true
+```
+
+### Sweeper `params` node introduced
+
+Hydra 1.2 introduces a standardised `hydra.sweeper.params` node for all sweepers (BasicSweeper and HPO sweepers). Previously, optimizing sweepers like Optuna used their own `search_space` key. With Hydra 1.2, all sweepers define their search space under `params` using the standard override grammar.
+
+<CodeGroup>
+
+```yaml Optuna in Hydra 1.1
+hydra:
+  sweeper:
+    search_space:
+      x:
+        type: float
+        low: -5.5
+        high: 5.5
+        step: 0.5
+      'y':
+        type: categorical
+        choices: [-5, 0, 5]
+```
+
+```yaml Optuna in Hydra 1.2
+hydra:
+  sweeper:
+    params:
+      x: range(-5.5, 5.5, step=0.5)
+      y: choice(-5, 0, 5)
+```
+
+</CodeGroup>
+
+### `config_path` default changed to `None`
+
+With `version_base >= "1.2"`, the default `config_path` is `None`, meaning Hydra no longer adds any directory to the config search path unless you explicitly specify one. This is the continuation of the change started in 1.1.
+
+```python
+# Explicit config_path now required when loading YAML files
+@hydra.main(config_path="conf", config_name="config", version_base="1.2")
+def my_app(cfg):
+    ...
+
+# For Structured Config-only apps, None is correct
+@hydra.main(config_path=None, config_name="app_config", version_base="1.2")
+def my_app(cfg):
+    ...
+```
+
+---
+
+## Quick reference: what changed per version
+
+<CardGroup cols={2}>
+  <Card title="0.11 → 1.0" icon="arrow-right">
+    - `config_path` → `config_path` + `config_name`
+    - `class`/`params` → `_target_` flat structure
+    - `strict` flag deprecated
+    - `@package` directives required
+  </Card>
+  <Card title="1.0 → 1.1" icon="arrow-right">
+    - `config_path` default warns if unspecified
+    - Composition order reversed (`_self_` needed)
+    - Package header tokens deprecated
+    - `override` keyword required for Hydra group overrides
+    - Automatic schema matching deprecated
+  </Card>
+  <Card title="1.1 → 1.2" icon="arrow-right">
+    - `version_base` parameter introduced
+    - `job.chdir` defaults to `False`
+    - Sweeper `params` node standardised
+    - `config_path` defaults to `None`
+  </Card>
+  <Card title="All versions" icon="check">
+    - Upgrade one major version at a time
+    - Address all runtime warnings before upgrading
+    - Always compare `--cfg job` output before and after
+  </Card>
+</CardGroup>

@@ -1,0 +1,198 @@
+---
+title: "Hydra Config Groups: Swappable Configuration Options"
+description: "Understand how Hydra config groups let you define named option sets for each config dimension and select or override them from the command line."
+---
+
+Config groups are one of Hydra's most powerful features: they let you define multiple interchangeable configurations for a single dimension of your application — such as database backends, model architectures, or deployment environments — and select the one you want at runtime without touching your code. This page explains how to create config groups on disk, select options from them, override defaults, and understand the package system that controls where group content lands in the final config.
+
+## What is a config group?
+
+A **config group** is a directory inside your config root (`config_path`) that contains one YAML file per option. When Hydra resolves a config group, it loads exactly one of those files and merges it into the output config.
+
+```text title="Directory layout"
+├── conf
+│   └── db
+│       ├── mysql.yaml
+│       └── postgresql.yaml
+└── my_app.py
+```
+
+Each file is a **config group option**:
+
+<CodeGroup>
+
+```yaml title="conf/db/mysql.yaml"
+driver: mysql
+user: omry
+password: secret
+```
+
+```yaml title="conf/db/postgresql.yaml"
+driver: postgresql
+user: postgres_user
+password: drowssap
+timeout: 10
+```
+
+</CodeGroup>
+
+## Registering the config path
+
+Move all configs into a dedicated `conf/` directory and point `config_path` there:
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None, config_path="conf")
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+## Selecting a config group option
+
+Use the `+GROUP=OPTION` syntax on the command line to select an option. The `+` is required when there is no default set in a defaults list:
+
+```bash
+$ python my_app.py +db=postgresql
+db:
+  driver: postgresql
+  password: drowssap
+  timeout: 10
+  user: postgres_user
+```
+
+Requesting a nonexistent option produces an informative error:
+
+```bash
+$ python my_app.py +db=oracle
+Error merging '+db=oracle' into config:
+Could not find 'db/oracle'
+Available options in 'db':
+        mysql
+        postgresql
+```
+
+<Note>
+Hydra validates the option name against the files in the group directory. Typos are caught immediately before your application runs.
+</Note>
+
+## Packages: where group content is placed
+
+The **package** of a config group option determines where its keys are inserted in the final config. By default, the package matches the group path. The content of `db/postgresql.yaml` is placed under the `db` key:
+
+```yaml title="Output config"
+db:
+  driver: postgresql
+  user: postgres_user
+  ...
+```
+
+You can override the placement using package directives in the config file or via the defaults list. See the [Overriding packages](#overriding-packages) section below.
+
+## Composing multiple config groups
+
+You can use several config groups at once. The classic example is a multi-dimensional app where each dimension has independent options:
+
+```text title="Directory layout"
+├── conf
+│   ├── config.yaml
+│   ├── db
+│   │   ├── mysql.yaml
+│   │   └── postgresql.yaml
+│   ├── schema
+│   │   ├── school.yaml
+│   │   ├── support.yaml
+│   │   └── warehouse.yaml
+│   └── ui
+│       ├── full.yaml
+│       └── view.yaml
+└── my_app.py
+```
+
+With three config groups (db × schema × ui), you have 12 possible combinations. Using composition, a single `config.yaml` covers them all:
+
+```yaml title="conf/config.yaml"
+defaults:
+  - db: mysql
+  - ui: full
+  - schema: school
+```
+
+Switch any dimension at runtime without editing a file:
+
+```bash
+$ python my_app.py db=postgresql schema=warehouse
+```
+
+<Tip>
+Each new option only requires a single new YAML file. Without config groups, 12 combinations would need 12 separate full configs — a maintenance nightmare the moment any shared key changes.
+</Tip>
+
+## Overriding a default group option
+
+When a default is set in the defaults list, omit the `+` prefix to override it:
+
+```bash
+# Override the db group from the default (mysql) to postgresql
+$ python my_app.py db=postgresql
+
+# Override the db group and also change a value within it
+$ python my_app.py db=postgresql db.timeout=20
+```
+
+Remove a default group entirely with `~`:
+
+```bash
+$ python my_app.py ~db
+{}
+```
+
+## Overriding packages
+
+By default, a config group at `server/db/` is placed under `server.db` in the output. You can relocate it in the defaults list using the `@package` syntax:
+
+```yaml title="config.yaml"
+defaults:
+  - server/apache@admin   # place server/apache.yaml content under `admin` key
+```
+
+Or use the `# @package` directive at the top of a config file to set an absolute package:
+
+```yaml title="server/db/mysql.yaml"
+# @package foo.bar
+name: mysql
+```
+
+To use the same config group in two different places simultaneously, assign different packages:
+
+```yaml title="config.yaml"
+defaults:
+  - server/db@src: mysql
+  - server/db@dst: mysql
+```
+
+```yaml title="Output config"
+src:
+  name: mysql
+dst:
+  name: mysql
+```
+
+<CardGroup cols={2}>
+  <Card title="Defaults list" icon="list" href="/concepts/defaults-list">
+    Control which group options are loaded by default and how they compose.
+  </Card>
+  <Card title="Config files" icon="file" href="/concepts/config-files">
+    Learn the basics of YAML config files, loading, and interpolation.
+  </Card>
+  <Card title="Structured configs" icon="code" href="/concepts/structured-configs">
+    Use Python dataclasses to define config group options with full type safety.
+  </Card>
+  <Card title="Overrides" icon="terminal" href="/concepts/overrides">
+    Full syntax for selecting, appending, and removing config group options.
+  </Card>
+</CardGroup>

@@ -1,0 +1,213 @@
+---
+title: "Hydra Config Search Path, Sources, and SearchPathPlugin"
+description: "Understand Hydra's config search path, schema prefixes, how to add custom paths via hydra.searchpath or SearchPathPlugin for framework authors."
+---
+
+The Hydra config search path is an ordered list of locations that Hydra searches when resolving non-primary config files. It works similarly to Python's `PYTHONPATH`: when a config is requested, Hydra returns the first match it finds scanning the list in order. Each entry carries a schema prefix (`file://` or `pkg://`) that identifies the type of source, and the search path can be inspected, extended, and overridden using several complementary mechanisms.
+
+## Schema prefixes
+
+<CardGroup cols={2}>
+  <Card title="file://" icon="folder">
+    Points to a directory on the file system. Can be absolute or relative; relative paths are resolved from the current working directory. Path separators are always `/` regardless of operating system.
+  </Card>
+  <Card title="pkg://" icon="box">
+    Points to an importable Python module, using `.` as the separator. Directories must have `__init__.py` files for Python to treat them as packages.
+  </Card>
+</CardGroup>
+
+## Inspecting the search path
+
+Run your app with `--info searchpath` to print the active search path and the configs that were loaded:
+
+```bash
+python my_app.py --info searchpath
+```
+
+This is useful for debugging config resolution order, especially when multiple paths contain configs with the same name.
+
+## Ways to modify the search path
+
+There are four approaches to extending the config search path. Use a combination of them to handle complex setups.
+
+<Tabs>
+  <Tab title="@hydra.main config_path">
+    The simplest approach: pass a `config_path` to `@hydra.main()`. The path is
+    relative to the Python script's location.
+
+    ```python
+    @hydra.main(version_base=None, config_path="conf", config_name="config")
+    def my_app(cfg: DictConfig) -> None:
+        print(OmegaConf.to_yaml(cfg))
+    ```
+
+    This adds `conf/` (relative to `my_app.py`) to the search path.
+  </Tab>
+  <Tab title="hydra.searchpath in config">
+    Add multiple directories or modules to the search path by configuring
+    `hydra.searchpath` in your primary config. This is the recommended approach
+    when you need more than one config location.
+
+    ```yaml title="config.yaml"
+    defaults:
+      - dataset: cifar10
+
+    hydra:
+      searchpath:
+        - pkg://additional_conf
+        - file:///etc/my_app
+        - file://${oc.env:HOME}/.my_app
+    ```
+
+    <Warning>
+      `hydra.searchpath` can **only** be configured in the **primary config**.
+      Attempting to set it in any other config file will result in an error.
+    </Warning>
+
+    It can also be overridden from the command line:
+
+    ```bash
+    python my_app.py 'hydra.searchpath=[pkg://additional_conf]'
+    ```
+  </Tab>
+  <Tab title="--config-dir flag">
+    A less flexible command-line alternative to `hydra.searchpath`. It adds a
+    single directory to the search path for this invocation only:
+
+    ```bash
+    python my_app.py --config-dir /path/to/extra/configs
+    ```
+
+    Prefer `hydra.searchpath` when you need a persistent or multi-path
+    configuration.
+  </Tab>
+  <Tab title="SearchPathPlugin">
+    Framework authors can have their configs added to the search path
+    automatically when their package is installed, requiring no action from
+    end users. This is done by implementing a `SearchPathPlugin`.
+
+    See the [example plugin](https://github.com/facebookresearch/hydra/tree/main/examples/plugins/example_searchpath_plugin/)
+    in the Hydra repository for a complete implementation.
+  </Tab>
+</Tabs>
+
+## Worked example: multiple config directories
+
+Suppose your app's primary configs are in `conf/` but you also want to load
+dataset configs from a second directory `additional_conf/`:
+
+```text title="Project structure"
+├── __init__.py
+├── conf
+│   ├── config.yaml
+│   └── dataset
+│       └── cifar10.yaml
+├── additional_conf
+│   ├── __init__.py
+│   └── dataset
+│       └── imagenet.yaml
+└── my_app.py
+```
+
+```python title="my_app.py"
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+```
+
+Add `additional_conf` to `hydra.searchpath` so Hydra can find `imagenet.yaml`:
+
+```yaml title="conf/config.yaml"
+defaults:
+  - dataset: cifar10
+
+hydra:
+  searchpath:
+    - pkg://additional_conf
+```
+
+Running with the default loads `cifar10`:
+
+```bash
+$ python my_app.py
+dataset:
+  name: cifar10
+  path: /datasets/cifar10
+```
+
+Override `dataset=imagenet` to use the config from `additional_conf`:
+
+```bash
+$ python my_app.py dataset=imagenet
+dataset:
+  name: imagenet
+  path: /datasets/imagenet
+```
+
+## Unit testing with multiple config paths
+
+When writing unit tests, the test configs may reference configs from the app's
+own config directory. If `initialize()` or `initialize_config_dir()` points only
+to the test config directory, the app configs will not be discoverable. Add the
+app config path via `hydra.searchpath` in the test's primary config:
+
+```yaml title="tests/configs/config.yaml"
+defaults:
+  - app_config_group: some_value
+
+hydra:
+  searchpath:
+    - pkg://app.conf
+```
+
+This way, the test config can extend and override the app's configs while
+keeping the test-specific overrides in the test directory.
+
+## Writing a SearchPathPlugin
+
+A `SearchPathPlugin` lets framework or library authors automatically inject
+configs into the search path when their package is installed via pip. Users
+don't need to configure anything manually.
+
+<Steps>
+  <Step title="Implement the plugin">
+    Create a class that implements `SearchPathPlugin`:
+
+    ```python title="my_framework/searchpath_plugin.py"
+    from hydra.core.plugins import SearchPathPlugin
+    from hydra.core.utils import JobReturn
+    from hydra.types import HydraContext
+
+    class MyFrameworkSearchPathPlugin(SearchPathPlugin):
+        def manipulate_search_path(self, search_path) -> None:
+            # Add configs from this package to the search path
+            search_path.append(
+                provider="my-framework",
+                path="pkg://my_framework.conf",
+            )
+    ```
+  </Step>
+  <Step title="Register it as an entry point">
+    In your `setup.py` or `pyproject.toml`, register the plugin so Hydra
+    discovers it automatically at runtime:
+
+    ```toml title="pyproject.toml"
+    [project.entry-points."hydra.searchpath"]
+    my_framework = "my_framework.searchpath_plugin:MyFrameworkSearchPathPlugin"
+    ```
+  </Step>
+  <Step title="Verify it works">
+    After installing your package, run your app with `--info searchpath` to
+    confirm the path was injected:
+
+    ```bash
+    python my_app.py --info searchpath
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  The `pkg://` schema requires that all directories in the path have
+  `__init__.py` files so Python treats them as importable packages. Without
+  these files, Hydra will be unable to locate configs in those directories.
+</Note>

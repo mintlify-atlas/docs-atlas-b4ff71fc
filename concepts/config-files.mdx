@@ -1,0 +1,146 @@
+---
+title: "YAML Config Files in Hydra: Loading & Interpolation"
+description: "Learn how Hydra loads YAML config files using config_path and config_name, accesses structured values, and resolves interpolations at runtime."
+---
+
+Hydra applications are driven by YAML configuration files that are automatically loaded and merged into a single `DictConfig` object before your application code runs. This page covers how to structure config files, point Hydra to them with `config_path` and `config_name`, access values from Python, and use OmegaConf variable interpolation to keep your configs DRY.
+
+## Defining your first config file
+
+A Hydra config file is a standard YAML file with the `.yaml` extension. Place it next to your application script (or in a dedicated `conf/` directory) and give it a descriptive name:
+
+```yaml title="config.yaml"
+db:
+  driver: mysql
+  user: omry
+  password: secret
+```
+
+Keys at any nesting depth become attributes on the resolved config object. Values can be strings, integers, floats, booleans, or nested mappings and lists.
+
+## Connecting the config file to your app
+
+Tell Hydra where to find your file and what to load by passing `config_path` and `config_name` to the `@hydra.main` decorator. Omit the `.yaml` extension from `config_name`.
+
+```python title="my_app.py"
+from omegaconf import DictConfig, OmegaConf
+import hydra
+
+@hydra.main(version_base=None, config_path=".", config_name="config")
+def my_app(cfg: DictConfig) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+- **`config_path`** — directory containing your config, relative to the Python file.
+- **`config_name`** — the config file to load (without `.yaml`).
+
+Running the application now prints the fully resolved config:
+
+```bash
+$ python my_app.py
+db:
+  driver: mysql
+  user: omry
+  password: secret
+```
+
+<Note>
+`config_path` is always resolved relative to the calling Python module, not the current working directory. Use `conf` as the config path when your configs live in a dedicated subdirectory.
+</Note>
+
+## Accessing config values
+
+The config object passed to your function is an instance of OmegaConf's `DictConfig`. You can access values with either attribute-style or dictionary-style notation:
+
+```python title="main.py"
+from omegaconf import DictConfig
+import hydra
+
+@hydra.main(version_base=None, config_path=".", config_name="config")
+def my_app(cfg: DictConfig) -> None:
+    assert cfg.db.driver == "mysql"       # attribute access
+    assert cfg["db"]["driver"] == "mysql" # dictionary access
+```
+
+## Variable interpolation
+
+OmegaConf supports `${key}` interpolation so that one config value can reference another. The resolved type is preserved — an integer field that references another integer stays an integer.
+
+```yaml title="config.yaml"
+node:
+  loompa: 10
+  zippity: ${node.loompa}        # value interpolation — resolves to int 10
+  do: "oompa ${node.loompa}"     # string interpolation — resolves to "oompa 10"
+  waldo: ???                     # mandatory value: raises if accessed before being set
+```
+
+<Tabs>
+  <Tab title="Accessing interpolated values">
+    ```python title="main.py"
+    @hydra.main(version_base=None, config_path=".", config_name="config")
+    def my_app(cfg: DictConfig) -> None:
+        assert cfg.node.zippity == 10
+        assert isinstance(cfg.node.zippity, int)   # type is preserved
+        assert cfg.node.do == "oompa 10"
+    ```
+  </Tab>
+  <Tab title="Missing mandatory value">
+    Accessing a field marked `???` raises `MissingMandatoryValue` until it is set:
+    ```bash
+    $ python my_app.py
+    omegaconf.errors.MissingMandatoryValue: Missing mandatory value: node.waldo
+        full_key: node.waldo
+        object_type=dict
+    ```
+    Populate it from the command line before accessing it: `python my_app.py node.waldo=42`
+  </Tab>
+</Tabs>
+
+## Overriding config values at runtime
+
+You can override any config value on the command line without modifying the file. The key must already exist in the config:
+
+```bash
+# Override existing values
+$ python my_app.py db.user=root db.password=1234
+
+# Add a new key that is not in the file
+$ python my_app.py +db.timeout=30
+
+# Add if absent, override if present
+$ python my_app.py ++db.timeout=30
+```
+
+<Steps>
+  <Step title="Override an existing key">
+    `python my_app.py db.user=root` — replaces `omry` with `root`.
+  </Step>
+  <Step title="Append a new key">
+    `python my_app.py +db.port=3306` — adds `port` to the `db` dictionary. The `+` prefix is required when the key does not already exist.
+  </Step>
+  <Step title="Upsert a key">
+    `python my_app.py ++db.port=3306` — adds `port` if absent, or overrides it if present.
+  </Step>
+</Steps>
+
+## Config search path
+
+When you set `config_path`, Hydra searches for config files relative to that directory. For more complex layouts — such as loading configs from installed packages or multiple roots — you can extend the Config Search Path via plugins. See the [search path guide](/guides/search-path) for details.
+
+<CardGroup cols={2}>
+  <Card title="Config groups" icon="folder-tree" href="/concepts/config-groups">
+    Organise multiple config options for a single dimension (e.g. database backends) into a config group.
+  </Card>
+  <Card title="Defaults list" icon="list" href="/concepts/defaults-list">
+    Declare which configs to compose by default, and control composition order with `_self_`.
+  </Card>
+  <Card title="Structured configs" icon="code" href="/concepts/structured-configs">
+    Replace YAML files with Python dataclasses for type-safe configuration.
+  </Card>
+  <Card title="Overrides" icon="terminal" href="/concepts/overrides">
+    Full override syntax reference for the command line and Compose API.
+  </Card>
+</CardGroup>

@@ -1,0 +1,126 @@
+---
+title: "Hydra plugins: Launcher, Sweeper, SearchPathPlugin"
+description: "Hydra's plugin system: the four types (Launcher, Sweeper, SearchPathPlugin, ConfigSource), how to install plugins from PyPI, and how to activate them."
+---
+
+Hydra's plugin system lets you extend the framework's core behavior without modifying application code. Plugins are standalone Python packages installed from PyPI and activated through configuration overrides. Hydra ships with several first-party plugins for launching jobs in parallel, performing hyperparameter optimization, and customizing config resolution — and the same interfaces are open for you to build your own.
+
+## Plugin types
+
+Hydra defines four plugin interfaces, each targeting a different layer of the framework:
+
+<CardGroup cols={2}>
+  <Card title="Launcher" icon="rocket">
+    Controls where and how jobs run. Launchers receive a batch of override lists from the Sweeper and execute one job per entry — locally, on a SLURM cluster, in a Ray cluster, or in a job queue.
+  </Card>
+  <Card title="Sweeper" icon="arrows-spin">
+    Converts command-line override expressions into batches of jobs. The built-in sweeper enumerates the cartesian product; plugin sweepers use Bayesian optimization or other algorithms to intelligently sample the space.
+  </Card>
+  <Card title="SearchPathPlugin" icon="magnifying-glass">
+    Manipulates Hydra's config search path before composition begins. Many plugins use this interface to inject their own default configs, making their configuration groups available once installed.
+  </Card>
+  <Card title="ConfigSource" icon="database">
+    Allows Hydra to load configs from non-standard locations such as a private config store, GitHub, or S3. ConfigSource plugins implement a scheme (e.g., `s3://`) that Hydra recognizes during composition.
+  </Card>
+</CardGroup>
+
+### Launcher
+
+A Launcher receives a batch of argument lists (each list is one job's overrides) and is responsible for running them. The basic built-in launcher runs jobs sequentially in the current process. Plugin launchers can run jobs in parallel using threads or processes, submit them to a SLURM queue, dispatch them via a Ray cluster, or enqueue them on a Redis-backed worker pool.
+
+```python
+# hydra/plugins/launcher.py interface (simplified)
+class Launcher(Plugin):
+    def setup(self, *, hydra_context, task_function, config): ...
+    def launch(self, job_overrides, initial_job_idx) -> Sequence[JobReturn]: ...
+```
+
+### Sweeper
+
+A Sweeper converts the command-line override expressions passed to `--multirun` into concrete batches of jobs that a Launcher can execute. The default sweeper creates the cartesian product of all sweep overrides. Plugin sweepers implement strategies like Bayesian optimization (Ax, Optuna) or gradient-free search (Nevergrad) and call the Launcher iteratively to gather feedback from each batch.
+
+```python
+# hydra/plugins/sweeper.py interface (simplified)
+class Sweeper(Plugin):
+    def setup(self, *, hydra_context, task_function, config): ...
+    def sweep(self, arguments: List[str]) -> Any: ...
+```
+
+### SearchPathPlugin
+
+SearchPathPlugins run automatically when Hydra starts — no configuration override is needed to activate them. They append or prepend entries to Hydra's search path, making additional config packages discoverable. Most launcher and sweeper plugins also implement this interface to register their own config groups.
+
+```python
+# hydra/plugins/search_path_plugin.py interface
+class SearchPathPlugin(Plugin):
+    def manipulate_search_path(self, search_path: ConfigSearchPath) -> None: ...
+```
+
+### ConfigSource
+
+ConfigSource plugins expose configs stored in custom locations through a URI scheme. Hydra calls `is_group`, `is_config`, and `load_config` on the plugin as it walks the search path. Implementing this interface lets your team host configs in a shared database, an artifact store, or a remote file system without changing any application code.
+
+## Installing a plugin
+
+All first-party Hydra plugins are published to PyPI. Install them with `pip`:
+
+```bash
+pip install hydra-joblib-launcher --upgrade
+pip install hydra-submitit-launcher --upgrade
+pip install hydra-ray-launcher --upgrade
+pip install hydra-rq-launcher --upgrade
+pip install hydra-ax-sweeper --upgrade
+pip install hydra-nevergrad-sweeper --upgrade
+pip install hydra-optuna-sweeper --upgrade
+```
+
+## Activating a plugin
+
+After installation, activate a launcher or sweeper plugin either on the command line or in your config's defaults list.
+
+<Tabs>
+  <Tab title="Command line">
+    ```bash
+    # Activate a launcher
+    python my_app.py --multirun hydra/launcher=joblib task=1,2,3
+
+    # Activate a sweeper
+    python my_app.py --multirun hydra/sweeper=optuna 'lr=interval(0.001,0.1)'
+    ```
+  </Tab>
+  <Tab title="Defaults list">
+    ```yaml
+    defaults:
+      - override hydra/launcher: submitit_slurm
+      - override hydra/sweeper: optuna
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+SearchPathPlugins and ConfigSource plugins are discovered and activated automatically once installed — no override is required.
+</Note>
+
+## Verifying plugin discovery
+
+Run your application with `--info plugins` to confirm that Hydra has discovered a newly installed plugin:
+
+```bash
+python my_app.py --info plugins
+```
+
+The output lists every discovered Launcher, Sweeper, SearchPathPlugin, and ConfigSource by class name.
+
+## What's next
+
+<CardGroup cols={2}>
+  <Card title="Launcher plugins" icon="server" href="/plugins/launchers">
+    Joblib, Ray, RQ, and Submitit launchers — installation, config, and examples.
+  </Card>
+  <Card title="Sweeper plugins" icon="chart-line" href="/plugins/sweepers">
+    Ax, Nevergrad, and Optuna sweepers for hyperparameter optimization.
+  </Card>
+  <Card title="Developing plugins" icon="code" href="/plugins/developing-plugins">
+    Build and package your own Hydra plugin from scratch.
+  </Card>
+</CardGroup>

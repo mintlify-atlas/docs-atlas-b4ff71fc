@@ -1,0 +1,221 @@
+---
+title: "Hydra CLI flags: --cfg, --multirun, --info, and more"
+description: "Complete reference for all Hydra CLI flags: config path, config name, multirun, info, cfg, package, overrides, tab completion, and more."
+---
+
+Hydra uses the command line for two distinct purposes: controlling Hydra's own behavior, and configuring your application through overrides. Flags prefixed with `-` or `--` control Hydra itself; everything else is passed to the override grammar to configure your application's config object or Defaults List. This page covers every built-in Hydra flag, its aliases, accepted values, and practical usage notes.
+
+<Note>
+  Arguments without a leading dash are treated as config overrides, not Hydra flags. See the [Override Grammar reference](/reference/override-grammar) for full details on the override syntax.
+</Note>
+
+## Information flags
+
+These flags print information about Hydra or your application and then exit.
+
+<ParamField path="--hydra-help" type="flag">
+  Prints Hydra-specific flags and exits. Useful when you want to see the full list of available Hydra options without reading your app's help text.
+
+  ```bash
+  python my_app.py --hydra-help
+  ```
+</ParamField>
+
+<ParamField path="--version" type="flag">
+  Prints the installed Hydra version and exits.
+
+  ```bash
+  python my_app.py --version
+  # Hydra 1.3.2
+  ```
+</ParamField>
+
+<ParamField path="--help, -h" type="flag">
+  Prints the application's help text. The help output is fully customizable through your Hydra config. When your app uses Structured Configs or has a primary YAML config, Hydra generates context-aware help that lists available config keys and their default values.
+
+  ```bash
+  python my_app.py --help
+  python my_app.py -h
+  ```
+</ParamField>
+
+## Debugging and inspection flags
+
+These flags let you inspect the composed configuration without actually running your application.
+
+<ParamField path="--cfg, -c" type="string" default="job">
+  Prints the composed config instead of running the application. Accepts one of three values:
+
+  | Value | Description |
+  |-------|-------------|
+  | `job` | The config passed to your task function (application config). |
+  | `hydra` | Hydra's internal configuration (runtime, launcher, sweeper, etc.). |
+  | `all` | Both `job` and `hydra` configs merged together. |
+
+  ```bash
+  python my_app.py --cfg job
+  python my_app.py --cfg hydra
+  python my_app.py --cfg all
+  # Also works with overrides applied first:
+  python my_app.py db=postgresql --cfg job
+  ```
+</ParamField>
+
+<ParamField path="--resolve" type="flag">
+  Used together with `--cfg`. When set, OmegaConf interpolations in the printed config are resolved before printing. Without this flag, interpolations like `${db.host}` appear verbatim.
+
+  ```bash
+  python my_app.py --cfg job --resolve
+  ```
+</ParamField>
+
+<ParamField path="--package, -p" type="string">
+  Used together with `--cfg` to select a specific package (subtree) within the config to display. The package path uses dot notation.
+
+  ```bash
+  # Show only the db subtree of the job config
+  python my_app.py --cfg job --package db
+  python my_app.py --cfg job -p db
+  ```
+</ParamField>
+
+<ParamField path="--info, -i" type="string">
+  Prints detailed diagnostic information about Hydra's internal state and exits. Accepts one of several values to narrow the output:
+
+  | Value | Description |
+  |-------|-------------|
+  | `all` | Everything listed below. |
+  | `config` | The fully composed config. |
+  | `defaults` | The resolved Defaults List. |
+  | `defaults-tree` | The Defaults List as a tree showing composition order. |
+  | `plugins` | All installed Hydra plugins (launchers, sweepers, config sources). |
+
+  ```bash
+  python my_app.py --info all
+  python my_app.py --info plugins
+  python my_app.py --info defaults-tree
+  ```
+</ParamField>
+
+## Execution mode flags
+
+<ParamField path="--run, -r" type="flag">
+  Runs the application in normal single-run mode. This is the default behavior and is rarely needed explicitly. It is useful when you want to be explicit about run mode in scripts, or when toggling between `--run` and `--multirun` during testing.
+
+  ```bash
+  python my_app.py --run db=mysql
+  ```
+</ParamField>
+
+<ParamField path="--multirun, -m" type="flag">
+  Runs the application in multirun mode. In this mode Hydra launches one job per combination of override values using the configured launcher and sweeper. The sweep syntax (choice, range, interval, glob) is only active in multirun mode.
+
+  ```bash
+  # Launch one job for each database backend
+  python my_app.py --multirun db=mysql,postgresql,sqlite
+
+  # Launch a grid sweep: 3 × 3 = 9 jobs
+  python my_app.py -m learning_rate=0.1,0.01,0.001 batch_size=32,64,128
+  ```
+
+  <Tip>
+    The default launcher runs jobs sequentially in the same process. Install the Joblib or Submitit launcher plugins to run jobs in parallel or on a cluster.
+  </Tip>
+</ParamField>
+
+## Config path flags
+
+These flags control where Hydra searches for configuration files and which config is loaded as the primary config.
+
+<ParamField path="--config-path, -cp" type="string">
+  Overrides the `config_path` value specified in `@hydra.main()`. The value is a path to a directory that Hydra adds to the config search path. Relative paths are interpreted relative to the Python file that declares `@hydra.main()`. Use the `pkg://` prefix to point to a Python package instead of a file-system directory.
+
+  ```bash
+  # Use a different config directory at runtime
+  python my_app.py --config-path ../configs
+
+  # Point to a Python package
+  python my_app.py --config-path pkg://my_package.configs
+  ```
+
+  <Note>
+    This flag overrides the `config_path` argument to `@hydra.main()`, it does not append to it. If you want to add an additional search directory without replacing the existing one, use `--config-dir` instead.
+  </Note>
+</ParamField>
+
+<ParamField path="--config-name, -cn" type="string">
+  Overrides the `config_name` specified in `@hydra.main()`. The value is the filename of the primary config without the `.yaml` extension.
+
+  ```bash
+  python my_app.py --config-name experiment_v2
+  # Loads <config_path>/experiment_v2.yaml as the primary config
+  ```
+</ParamField>
+
+<ParamField path="--config-dir, -cd" type="string">
+  Adds an additional directory to the config search path without replacing the one specified in `@hydra.main()`. This is particularly useful for installed applications that want to let end-users supply supplemental config files from their own directories.
+
+  ```bash
+  python my_app.py --config-dir /home/user/my_overrides
+  ```
+</ParamField>
+
+## Shell tab completion
+
+<ParamField path="--shell-completion, -sc" type="string">
+  Installs or uninstalls shell tab completion for the current application. Supported shells include Bash and Fish. Once installed, pressing Tab will complete config group names and config values.
+
+  ```bash
+  # Install completion for the current shell
+  python my_app.py --shell-completion install=bash
+  python my_app.py -sc install=fish
+
+  # Uninstall
+  python my_app.py --shell-completion uninstall=bash
+  ```
+
+  <Tip>
+    Tab completion is application-specific. You need to install it once per Hydra application. Completion expands config group options and top-level config keys.
+  </Tip>
+</ParamField>
+
+## Combining flags with overrides
+
+Hydra flags and application overrides can be freely combined on the same command line. Flags are processed first; everything without a leading dash is treated as an override.
+
+<CodeGroup>
+
+```bash Inspect overridden config
+# Apply overrides, then show the resulting job config
+python my_app.py db=postgresql user=admin --cfg job
+```
+
+```bash Multirun with info
+# Show defaults tree in the context of a sweep (does not launch jobs)
+python my_app.py --multirun db=mysql,postgresql --info defaults-tree
+```
+
+```bash Custom config with override
+# Load a different primary config, then apply overrides
+python my_app.py --config-name prod db.host=10.0.0.1
+```
+
+</CodeGroup>
+
+## Flag summary
+
+| Flag | Alias | Description |
+|------|-------|-------------|
+| `--hydra-help` | | Show Hydra flags and exit |
+| `--version` | | Show Hydra version and exit |
+| `--help` | `-h` | Show application help |
+| `--cfg` | `-c` | Print config (`job`, `hydra`, `all`) |
+| `--resolve` | | Resolve interpolations with `--cfg` |
+| `--package` | `-p` | Select config subtree with `--cfg` |
+| `--info` | `-i` | Print Hydra diagnostic info |
+| `--run` | `-r` | Single-run mode (default) |
+| `--multirun` | `-m` | Multirun/sweep mode |
+| `--config-path` | `-cp` | Override config search path |
+| `--config-name` | `-cn` | Override primary config filename |
+| `--config-dir` | `-cd` | Add extra config search directory |
+| `--shell-completion` | `-sc` | Install/uninstall tab completion |

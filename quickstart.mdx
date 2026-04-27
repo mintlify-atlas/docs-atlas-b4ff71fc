@@ -1,81 +1,150 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Hydra quickstart: install, configure, and run"
+description: "Install Hydra, write a decorated main function, attach a YAML config file, and override values from the command line in under five minutes."
 ---
 
-## Get started in three steps
+This quickstart walks you through everything you need to get a Hydra application running: installing the package, writing a minimal Python app, attaching a YAML config file, and overriding values from the command line. By the end you will have a working pattern you can expand into a real application — without touching the source code to change a config value.
 
-Get your documentation site running locally and make your first customization.
+## Prerequisites
 
-### Step 1: Set up your local environment
+- Python 3.6 or later
+- `pip` available in your environment
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+## Install Hydra
 
-### Step 2: Deploy your changes
+<Tabs>
+  <Tab title="pip">
+    ```bash
+    pip install hydra-core --upgrade
+    ```
+  </Tab>
+  <Tab title="conda">
+    ```bash
+    conda install -c conda-forge hydra-core
+    ```
+  </Tab>
+</Tabs>
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+Verify the installation:
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+```bash
+python -c "import hydra; print(hydra.__version__)"
+```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+## Your first Hydra app
 
-### Step 3: Go live
+<Steps>
+  <Step title="Create the config file">
+    Create a directory named `conf` next to your Python file, and add a `config.yaml` inside it:
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+    ```yaml title="conf/config.yaml"
+    db:
+      driver: mysql
+      user: omry
+      pass: secret
+    ```
+
+    Hydra config files are standard YAML files. The keys become accessible as attributes on the config object passed to your function.
+  </Step>
+
+  <Step title="Write the application">
+    Create `my_app.py` in the same directory as `conf/`:
+
+    ```python title="my_app.py"
+    import hydra
+    from omegaconf import DictConfig, OmegaConf
+
+    @hydra.main(version_base=None, config_path="conf", config_name="config")
+    def my_app(cfg: DictConfig) -> None:
+        print(OmegaConf.to_yaml(cfg))
+
+    if __name__ == "__main__":
+        my_app()
+    ```
+
+    The `@hydra.main` decorator tells Hydra where to find your config (`config_path="conf"`) and which file to load by default (`config_name="config"`). Hydra composes the final config and passes it to `my_app` as a `DictConfig`.
+  </Step>
+
+  <Step title="Run it">
+    ```bash
+    python my_app.py
+    ```
+
+    Expected output:
+
+    ```yaml
+    db:
+      driver: mysql
+      pass: secret
+      user: omry
+    ```
+
+    Hydra automatically loads `conf/config.yaml` and passes the result as the structured `cfg` object.
+  </Step>
+
+  <Step title="Override values from the command line">
+    You can override any config value without modifying the file:
+
+    ```bash
+    python my_app.py db.user=root db.pass=1234
+    ```
+
+    Expected output:
+
+    ```yaml
+    db:
+      driver: mysql
+      pass: "1234"
+      user: root
+    ```
+
+    The `key=value` syntax overrides existing config values. No `+` prefix is needed when the key already exists in the loaded config.
+  </Step>
+</Steps>
+
+## Override syntax
+
+Hydra uses a structured override grammar with distinct prefixes for different operations:
+
+| Prefix | Meaning | Example |
+|--------|---------|---------|
+| *(none)* | Override an existing value | `db.user=root` |
+| `+` | Add a new field not in the config | `+db.timeout=30` |
+| `++` | Override if it exists, add if it does not | `++db.timeout=30` |
+| `~` | Remove a key or default entry | `~db` |
+
+<Tip>
+  When overriding a value that contains special shell characters (such as spaces or brackets), wrap it in quotes: `db.user='my user'`.
+</Tip>
+
+## What gets generated per run
+
+Each time you run a Hydra app, Hydra creates a timestamped output directory under `outputs/`:
+
+```text
+outputs/
+└── 2024-01-15/
+    └── 14-32-07/
+        ├── .hydra/
+        │   ├── config.yaml     # resolved config for this run
+        │   ├── hydra.yaml      # Hydra's own configuration
+        │   └── overrides.yaml  # command-line overrides used
+        └── my_app.log          # application log file
+```
+
+This makes every run reproducible — you can always see exactly what configuration was used.
+
+<Note>
+  As of Hydra 1.2, the working directory does **not** change to the output directory by default. Set `hydra.job.chdir=True` on the command line or in your config to change to the output directory before your function runs.
+</Note>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Your first app tutorial" icon="graduation-cap" href="/tutorials/your-first-app">
+    Full step-by-step tutorial covering config files, config groups, defaults, and composition.
+  </Card>
+  <Card title="Multirun" icon="arrows-rotate" href="/tutorials/multirun">
+    Learn how to sweep over multiple configurations with a single command.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

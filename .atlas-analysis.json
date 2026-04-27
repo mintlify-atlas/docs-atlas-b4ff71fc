@@ -1,0 +1,96 @@
+{
+  "projectType": "framework",
+  "projectName": "Hydra",
+  "projectDescription": "Hydra is an open-source Python framework for elegantly configuring complex applications through hierarchical, composable configuration files and command-line overrides.",
+  "theme": "palm",
+  "primaryColor": "#69a2c1",
+  "lightColor": "#0a697b",
+  "darkColor": "#d2d7d8",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "tutorials/your-first-app",
+              "tutorials/multirun"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/config-files",
+              "concepts/config-groups",
+              "concepts/structured-configs",
+              "concepts/defaults-list",
+              "concepts/overrides"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/compose-api",
+              "guides/instantiate-objects",
+              "guides/configuring-hydra",
+              "guides/search-path",
+              "guides/patterns"
+            ]
+          },
+          {
+            "group": "Plugins",
+            "pages": [
+              "plugins/overview",
+              "plugins/launchers",
+              "plugins/sweepers",
+              "plugins/developing-plugins"
+            ]
+          },
+          {
+            "group": "Reference",
+            "pages": [
+              "reference/command-line-flags",
+              "reference/override-grammar",
+              "reference/api",
+              "reference/upgrade-guide"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Hierarchical configuration composable from multiple YAML sources",
+    "Command-line overrides for any config value",
+    "Config groups for swapping between alternative configurations",
+    "Structured Configs using Python dataclasses for type-safe configuration",
+    "Multirun mode to sweep over parameter combinations with a single command",
+    "Plugin system for custom launchers and sweepers (Optuna, Ax, Ray, Submitit, etc.)",
+    "Compose API for using Hydra config composition without the @hydra.main decorator",
+    "Dynamic tab completion for the command line",
+    "Object instantiation via hydra.utils.instantiate()"
+  ],
+  "publicApiSurface": [
+    "hydra.main (decorator)",
+    "hydra.compose",
+    "hydra.initialize",
+    "hydra.initialize_config_dir",
+    "hydra.initialize_config_module",
+    "hydra.utils.instantiate",
+    "hydra.utils.call",
+    "hydra.utils.get_class",
+    "hydra.utils.get_method",
+    "hydra.utils.get_object",
+    "hydra.core.config_store.ConfigStore",
+    "hydra.core.global_hydra.GlobalHydra",
+    "MissingConfigException",
+    "TaskFunction",
+    "--multirun / -m CLI flag",
+    "--config-path CLI flag",
+    "--config-name CLI flag",
+    "--overrides CLI flag"
+  ]
+}

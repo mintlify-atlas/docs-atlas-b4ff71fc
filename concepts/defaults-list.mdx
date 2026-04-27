@@ -1,0 +1,267 @@
+---
+title: "The Hydra Defaults List: Controlling Composition Order"
+description: "Learn how Hydra's defaults list drives config composition, controls load order with _self_, supports overrides, and enables interpolation between groups."
+---
+
+The defaults list is the mechanism that tells Hydra which input configs to load and in what order to merge them into the final output config. Every input config — YAML file or Structured Config — can contain a `defaults:` block at its top level. Hydra recursively resolves this tree of defaults, assembles a flat ordered list, and composes the configs depth-first to produce the single `DictConfig` your application receives. Understanding the defaults list is the key to unlocking Hydra's composable configuration system.
+
+## Basic syntax
+
+A defaults list lives under the `defaults:` key at the top of a config file. Each entry is either a **config** (a bare file path) or an **overridable group default** (a `group: option` mapping):
+
+```yaml title="Defaults list YAML syntax"
+defaults:
+  - some_file               # config: always loaded, cannot be overridden
+  - db: mysql               # group default: overridable at runtime
+  - db@backup: mysql        # group default with package override
+  - override server/db: sqlite  # override a group default from a nested config
+```
+
+| Entry form | Description |
+|---|---|
+| `some_file` | Loads `some_file.yaml` unconditionally. Cannot be overridden from CLI. |
+| `db: mysql` | Loads `db/mysql.yaml`. The option can be changed via `db=postgresql`. |
+| `db: null` | A placeholder; ignored unless overridden. |
+| `optional db: extras` | Does not error if `db/extras.yaml` does not exist. |
+| `override db: sqlite` | Overrides a group option already set by a nested defaults list. |
+
+## A worked example
+
+Consider an application with this config directory:
+
+```text title="Config directory structure"
+├── server
+│   ├── db
+│   │   ├── mysql.yaml
+│   │   └── sqlite.yaml
+│   └── apache.yaml
+└── config.yaml
+```
+
+<CodeGroup>
+
+```yaml title="config.yaml"
+defaults:
+  - server/apache
+
+debug: false
+```
+
+```yaml title="server/apache.yaml"
+defaults:
+  - db: mysql
+
+name: apache
+```
+
+```yaml title="server/db/mysql.yaml"
+name: mysql
+```
+
+</CodeGroup>
+
+Hydra walks the defaults tree depth-first and produces this output config:
+
+```bash
+$ python my_app.py
+server:
+  db:
+    name: mysql
+  name: apache
+debug: false
+```
+
+## Composition order and `_self_`
+
+By default, the content of a config **overrides** content from configs listed before it in the defaults list (i.e. later entries win). The special `_self_` entry lets you place the primary config's own values at any position in that ordering:
+
+<Tabs>
+  <Tab title="_self_ at end (default)">
+    ```yaml title="config.yaml"
+    defaults:
+      - db: mysql
+      - _self_     # this config's values override db/mysql.yaml
+
+    db:
+      host: backup
+    ```
+    Result — `host` comes from `config.yaml`:
+    ```yaml
+    db:
+      driver: mysql    # db/mysql.yaml
+      host: backup     # config.yaml overrides
+      port: 3306       # db/mysql.yaml
+    ```
+  </Tab>
+  <Tab title="_self_ at start">
+    ```yaml title="config.yaml"
+    defaults:
+      - _self_     # this config's values are overridden by db/mysql.yaml
+      - db: mysql
+
+    db:
+      host: backup
+    ```
+    Result — `host` comes from `db/mysql.yaml`:
+    ```yaml
+    db:
+      driver: mysql    # db/mysql.yaml
+      host: localhost  # db/mysql.yaml overrides config.yaml
+      port: 3306       # db/mysql.yaml
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+In Hydra 1.1+, if your primary config has both a defaults list and its own config values, and `_self_` is not specified, Hydra issues a deprecation warning. Always add `_self_` to make the composition order explicit.
+</Warning>
+
+## Overriding group defaults
+
+You can change which option a group loads in two ways:
+
+**From the command line:**
+
+```bash
+$ python my_app.py db=postgresql
+$ python my_app.py server/db=sqlite
+```
+
+**From a parent config using the `override` keyword:**
+
+```yaml title="config.yaml"
+defaults:
+  - server/apache
+  - override server/db: sqlite   # overrides the db: mysql set inside server/apache.yaml
+
+debug: false
+```
+
+```bash
+$ python my_app.py
+server:
+  db:
+    name: sqlite    # overridden from sqlite
+  name: apache
+debug: false
+```
+
+<Note>
+If a group default is overridden more than once, the last entry in depth-first traversal order wins.
+</Note>
+
+## Removing defaults from the CLI
+
+Prefix a group with `~` to remove it from the defaults list entirely:
+
+```bash
+$ python my_app.py ~db
+{}
+```
+
+## Defaults list in Structured Configs
+
+You can embed a defaults list directly in a Structured Config dataclass:
+
+```python
+from dataclasses import dataclass, field
+from typing import Any, List
+
+from omegaconf import MISSING
+
+defaults = [
+    {"db": "mysql"}   # load db=mysql by default
+]
+
+@dataclass
+class Config:
+    defaults: List[Any] = field(default_factory=lambda: defaults)
+    db: Any = MISSING
+```
+
+The list behaves identically to a YAML defaults list. Override it from the CLI:
+
+```bash
+$ python my_app.py db=postgresql
+db:
+  driver: postgresql
+  ...
+```
+
+To force the user to specify the group on every run, use `MISSING` as the option:
+
+```python
+defaults = [
+    {"db": MISSING}   # user must pass db=<option> on every run
+]
+```
+
+```bash
+$ python my_app.py
+You must specify 'db', e.g, db=<OPTION>
+Available options:
+        mysql
+        postgresql
+```
+
+## Interpolation in the defaults list
+
+Config group options can be selected dynamically using interpolation. This is useful for loading combination-specific configs:
+
+```yaml title="config.yaml"
+defaults:
+  - server: apache
+  - db: mysql
+  - combination_config: ${server}_${db}   # resolves to apache_mysql
+```
+
+If `db` is overridden to `sqlite` on the command line, `combination_config` automatically resolves to `apache_sqlite`.
+
+<Note>
+Interpolation keys in the defaults list are always absolute and cannot reference values in the final output config (it does not yet exist when the defaults list is evaluated).
+</Note>
+
+## Debugging config composition
+
+Three flags let you inspect the composition process at runtime:
+
+```bash
+# Show the full defaults tree (hierarchical)
+$ python my_app.py --info defaults-tree
+
+# Show the flat final defaults list with package info
+$ python my_app.py --info defaults
+
+# Show the fully composed output config
+$ python my_app.py --cfg job
+```
+
+Example `--info defaults` output:
+
+```text
+Defaults List
+*************
+| Config path                 | Package             | _self_ | Parent        |
+-------------------------------------------------------------------------------
+| hydra/hydra_logging/default | hydra.hydra_logging | False  | hydra/config  |
+| ...                         | ...                 | ...    | ...           |
+| server/db/mysql             | server.db           | False  | server/apache |
+| server/apache               | server              | True   | config        |
+| config                      |                     | True   | <root>        |
+-------------------------------------------------------------------------------
+```
+
+<CardGroup cols={2}>
+  <Card title="Config groups" icon="folder-tree" href="/concepts/config-groups">
+    Define the named directories that defaults list entries refer to.
+  </Card>
+  <Card title="Config files" icon="file" href="/concepts/config-files">
+    Understand the YAML building blocks that the defaults list composes.
+  </Card>
+  <Card title="Structured configs" icon="code" href="/concepts/structured-configs">
+    Embed defaults lists inside Python dataclasses for fully typed composition.
+  </Card>
+  <Card title="Overrides" icon="terminal" href="/concepts/overrides">
+    Use override syntax to change defaults list selections at the command line.
+  </Card>
+</CardGroup>

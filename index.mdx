@@ -1,133 +1,96 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "Hydra: Elegantly configure complex applications"
+description: "Hydra is an open-source Python framework for composing hierarchical configurations from multiple sources with powerful command-line overrides."
 ---
 
-## Setting up
+Hydra is a framework that simplifies configuring complex Python applications. Instead of hardcoding values or writing custom argument parsers, Hydra lets you compose configurations from multiple YAML files and override any value from the command line — enabling reproducible, flexible experiments and applications.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install Hydra and build your first configured application in minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Your First App" icon="code" href="/tutorials/your-first-app">
+    Step-by-step tutorial covering config files, groups, and overrides.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Core Concepts" icon="book" href="/concepts/config-files">
+    Understand config files, config groups, structured configs, and overrides.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Plugins" icon="puzzle-piece" href="/plugins/overview">
+    Extend Hydra with launchers and sweepers for distributed and parallel runs.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why Hydra?
 
-Everything you need to create world-class documentation.
+Hydra solves the configuration problem that grows with application complexity. As your application gains more components, environments, and variants, managing configuration becomes a bottleneck. Hydra addresses this with composition, overrides, and multirun.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={3}>
+  <Card title="Composable configs" icon="layer-group">
+    Build configurations hierarchically from multiple YAML files. Mix and match config groups to create any combination.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Command-line overrides" icon="terminal">
+    Override any config value directly from the command line without changing code. Perfect for experiments.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="Multirun sweeps" icon="arrows-rotate">
+    Run your application with many different configurations using a single command with `--multirun`.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+</CardGroup>
 
-## Make your content agent ready
+## Get started
 
-Make your docs work for humans and AI agents alike.
+<Steps>
+  <Step title="Install Hydra">
+    ```bash
+    pip install hydra-core --upgrade
+    ```
+  </Step>
+  <Step title="Decorate your main function">
+    ```python my_app.py
+    import hydra
+    from omegaconf import DictConfig
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+    @hydra.main(version_base=None, config_path="conf", config_name="config")
+    def my_app(cfg: DictConfig) -> None:
+        print(cfg.db.driver)
 
-## Need inspiration?
+    if __name__ == "__main__":
+        my_app()
+    ```
+  </Step>
+  <Step title="Create your config">
+    ```yaml conf/config.yaml
+    db:
+      driver: mysql
+      user: omry
+      pass: secret
+    ```
+  </Step>
+  <Step title="Run and override">
+    ```bash
+    python my_app.py db.user=root db.pass=1234
+    ```
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Explore the documentation
+
+<CardGroup cols={2}>
+  <Card title="Config groups" icon="folder-tree" href="/concepts/config-groups">
+    Learn how to organize configs into groups for easy swapping between alternatives.
+  </Card>
+  <Card title="Structured configs" icon="shield-check" href="/concepts/structured-configs">
+    Use Python dataclasses to define type-safe, validated configuration schemas.
+  </Card>
+  <Card title="Instantiate objects" icon="wand-magic-sparkles" href="/guides/instantiate-objects">
+    Use Hydra to instantiate Python objects and call functions from config.
+  </Card>
+  <Card title="Compose API" icon="flask" href="/guides/compose-api">
+    Use Hydra's config composition without the `@hydra.main` decorator.
+  </Card>
+  <Card title="Launchers & Sweepers" icon="server" href="/plugins/launchers">
+    Launch jobs on remote clusters and sweep hyperparameters with built-in plugins.
+  </Card>
+  <Card title="API reference" icon="brackets-curly" href="/reference/api">
+    Full reference for all public Hydra APIs, decorators, and utilities.
+  </Card>
+</CardGroup>

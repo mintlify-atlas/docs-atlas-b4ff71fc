@@ -1,0 +1,327 @@
+---
+title: "Structured Configs: Type-Safe Hydra Configuration"
+description: "Use Python dataclasses with Hydra's ConfigStore to get runtime and static type checking, schema validation, and IDE autocompletion for your configs."
+---
+
+Hydra's Structured Configs let you describe your application's configuration with Python `@dataclass` classes instead of — or alongside — YAML files. Because the schema is expressed in Python, you get static type checking from tools like mypy and PyCharm, runtime validation from OmegaConf, and full IDE autocompletion on your config objects. This page walks through minimal examples, hierarchical configs, config groups, the ConfigStore API, and using Structured Configs as YAML validation schemas.
+
+## Why use Structured Configs?
+
+<CardGroup cols={2}>
+  <Card title="Runtime type checking" icon="shield-check">
+    Hydra validates every config value and command-line override against the declared types before your application code runs.
+  </Card>
+  <Card title="Static type checking" icon="magnifying-glass-code">
+    Duck-typing `cfg` as your dataclass enables mypy and PyCharm to catch attribute typos and wrong types at development time.
+  </Card>
+  <Card title="Schema validation" icon="file-check">
+    Use Structured Configs as schemas to validate existing YAML files without replacing them.
+  </Card>
+  <Card title="ConfigStore parity" icon="database">
+    ConfigStore has full feature parity with YAML configs and can be used alone or combined with YAML files.
+  </Card>
+</CardGroup>
+
+## Minimal example
+
+A `@dataclass` decorated class replaces the traditional `config.yaml`. Register it with `ConfigStore` and reference it by name in `@hydra.main`:
+
+```python title="my_app.py"
+from dataclasses import dataclass
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+@dataclass
+class MySQLConfig:
+    host: str = "localhost"
+    port: int = 3306
+
+cs = ConfigStore.instance()
+cs.store(name="config", node=MySQLConfig)
+
+@hydra.main(version_base=None, config_name="config")
+def my_app(cfg: MySQLConfig) -> None:
+    print(f"Connecting to {cfg.host}:{cfg.port}")
+
+if __name__ == "__main__":
+    my_app()
+```
+
+<Note>
+`cfg` is actually an instance of `DictConfig` at runtime. Annotating it as `MySQLConfig` is "duck typing" — it has no runtime cost but enables static analysis tools to see the declared attribute types.
+</Note>
+
+## Type errors are caught early
+
+The example below has a deliberate typo (`pork` instead of `port`). Both mypy and Hydra catch it before any damage is done:
+
+```python title="my_app_type_error.py"
+@hydra.main(version_base=None, config_name="config")
+def my_app(cfg: MySQLConfig) -> None:
+    if cfg.pork == 80:      # typo: should be cfg.port
+        print("Is this a webserver?!")
+```
+
+<Tabs>
+  <Tab title="mypy (static)">
+    ```text
+    $ mypy my_app_type_error.py
+    my_app_type_error.py:22: error: "MySQLConfig" has no attribute "pork"
+    Found 1 error in 1 file (checked 1 source file)
+    ```
+  </Tab>
+  <Tab title="Hydra (runtime)">
+    ```text
+    $ python my_app_type_error.py
+    omegaconf.errors.ConfigAttributeError: Key 'pork' not in 'MySQLConfig'
+        full_key: pork
+        object_type=MySQLConfig
+    ```
+  </Tab>
+  <Tab title="Wrong type on CLI">
+    ```text
+    $ python my_app_type_error.py port=fail
+    Error merging override port=fail
+    Value 'fail' could not be converted to Integer
+        full_key: port
+        object_type=MySQLConfig
+    ```
+  </Tab>
+</Tabs>
+
+## Hierarchical configs
+
+Dataclasses can be nested freely. Each nested class is independently type-checked:
+
+```python title="my_app.py"
+from dataclasses import dataclass, field
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+@dataclass
+class MySQLConfig:
+    host: str = "localhost"
+    port: int = 3306
+
+@dataclass
+class UserInterface:
+    title: str = "My app"
+    width: int = 1024
+    height: int = 768
+
+@dataclass
+class MyConfig:
+    db: MySQLConfig = field(default_factory=MySQLConfig)
+    ui: UserInterface = field(default_factory=UserInterface)
+
+cs = ConfigStore.instance()
+cs.store(name="config", node=MyConfig)
+
+@hydra.main(version_base=None, config_name="config")
+def my_app(cfg: MyConfig) -> None:
+    print(f"Title={cfg.ui.title}, size={cfg.ui.width}x{cfg.ui.height}")
+
+if __name__ == "__main__":
+    my_app()
+```
+
+<Warning>
+Use `field(default_factory=...)` for nested dataclass fields — Python forbids mutable default values in dataclasses. Never write `db: MySQLConfig = MySQLConfig()` directly.
+</Warning>
+
+## Structured Configs as config groups
+
+Register multiple dataclasses under the same config group using the `group` parameter:
+
+```python title="my_app.py"
+from dataclasses import dataclass
+from typing import Any
+
+import hydra
+from hydra.core.config_store import ConfigStore
+from omegaconf import OmegaConf, MISSING
+
+@dataclass
+class MySQLConfig:
+    driver: str = "mysql"
+    host: str = "localhost"
+    port: int = 3306
+
+@dataclass
+class PostGreSQLConfig:
+    driver: str = "postgresql"
+    host: str = "localhost"
+    port: int = 5432
+    timeout: int = 10
+
+@dataclass
+class Config:
+    db: Any = MISSING  # populated by composition
+
+cs = ConfigStore.instance()
+cs.store(name="config", node=Config)
+cs.store(group="db", name="mysql", node=MySQLConfig)
+cs.store(group="db", name="postgresql", node=PostGreSQLConfig)
+
+@hydra.main(version_base=None, config_name="config")
+def my_app(cfg: Config) -> None:
+    print(OmegaConf.to_yaml(cfg))
+
+if __name__ == "__main__":
+    my_app()
+```
+
+Select the database from the command line just like you would with YAML group options:
+
+```bash
+$ python my_app.py +db=postgresql
+db:
+  driver: postgresql
+  host: localhost
+  port: 5432
+  timeout: 10
+```
+
+### Using inheritance for shared fields
+
+Standard Python class inheritance moves common fields to a base class and improves type safety:
+
+```python
+from omegaconf import MISSING
+
+@dataclass
+class DBConfig:
+    host: str = "localhost"
+    port: int = MISSING
+    driver: str = MISSING
+
+@dataclass
+class MySQLConfig(DBConfig):
+    driver: str = "mysql"
+    port: int = 3306
+
+@dataclass
+class PostGreSQLConfig(DBConfig):
+    driver: str = "postgresql"
+    port: int = 5432
+    timeout: int = 10
+
+@dataclass
+class Config:
+    db: DBConfig = MISSING  # typed as the base class
+```
+
+### MISSING fields
+
+Assign `omegaconf.MISSING` to a field to mark it as mandatory — equivalent to `???` in YAML. Hydra raises an error if the field is accessed without being set:
+
+```python
+from omegaconf import MISSING
+
+@dataclass
+class DBConfig:
+    port: int = MISSING   # must be supplied at runtime
+```
+
+<Warning>
+Do not confuse `omegaconf.MISSING` with `dataclasses.MISSING`. Only `omegaconf.MISSING` is understood by Hydra's type system.
+</Warning>
+
+## ConfigStore API reference
+
+`ConfigStore` is a singleton that holds all Structured Configs in memory. The primary method is `store`:
+
+```python
+from hydra.core.config_store import ConfigStore
+
+class ConfigStore:
+    def store(
+        self,
+        name: str,           # config name (maps to a YAML filename without extension)
+        node: Any,           # dataclass, dataclass instance, DictConfig, or plain dict
+        group: Optional[str] = None,    # config group path, separator is '/'
+        package: Optional[str] = None,  # where to place content in the output config
+        provider: Optional[str] = None, # module/app name for debugging
+    ) -> None: ...
+```
+
+A few supported `node` values:
+
+```python
+cs = ConfigStore.instance()
+
+# Using the class (all defaults)
+cs.store(name="config1", node=MySQLConfig)
+
+# Using an instance with overridden defaults
+cs.store(name="config2", node=MySQLConfig(host="test.db", port=3307))
+
+# Using a plain dict (no runtime type safety)
+cs.store(name="config3", node={"host": "localhost", "port": 3308})
+```
+
+## Using Structured Configs as YAML schemas
+
+The most powerful pattern is to keep your YAML files for readability and use Structured Configs purely for validation. Store the schema under a different name (e.g. `base_mysql`) and reference it in the YAML defaults list:
+
+<CodeGroup>
+
+```yaml title="conf/db/mysql.yaml"
+defaults:
+  - base_mysql      # load the MySQLConfig schema first
+
+user: omry
+password: secret
+```
+
+```python title="my_app.py"
+from dataclasses import dataclass
+from omegaconf import MISSING
+
+import hydra
+from hydra.core.config_store import ConfigStore
+
+@dataclass
+class MySQLConfig:
+    driver: str = "mysql"
+    host: str = "localhost"
+    port: int = MISSING
+    user: str = MISSING
+    password: str = MISSING
+
+cs = ConfigStore.instance()
+cs.store(group="db", name="base_mysql", node=MySQLConfig)
+
+@hydra.main(version_base=None, config_path="conf", config_name="config")
+def my_app(cfg) -> None:
+    ...
+```
+
+</CodeGroup>
+
+With this setup, any value in `mysql.yaml` that does not match the `MySQLConfig` schema is caught at startup:
+
+```bash
+$ python my_app.py db.port=fail
+Error merging override db.port=fail
+Value 'fail' could not be converted to Integer
+    full_key: db.port
+    object_type=MySQLConfig
+```
+
+<CardGroup cols={2}>
+  <Card title="Config groups" icon="folder-tree" href="/concepts/config-groups">
+    Use config groups with Structured Configs or YAML to define swappable options.
+  </Card>
+  <Card title="Defaults list" icon="list" href="/concepts/defaults-list">
+    Control which Structured Configs are loaded and in what order.
+  </Card>
+  <Card title="Overrides" icon="terminal" href="/concepts/overrides">
+    Override any config value, including type-checked Structured Config fields.
+  </Card>
+  <Card title="Config files" icon="file" href="/concepts/config-files">
+    Combine YAML files with Structured Config schemas for the best of both worlds.
+  </Card>
+</CardGroup>
